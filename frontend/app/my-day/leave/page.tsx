@@ -34,6 +34,14 @@ interface TypeBalance {
   available: number | null;
 }
 
+interface Wof {
+  opening: number;
+  opening_as_of: string;
+  accrued: number;
+  balance: number;
+  required_days: number;
+}
+
 const TYPE_LABEL: Record<string, string> = {
   casual: "Casual",
   sick: "Sick",
@@ -68,6 +76,7 @@ export default function PortalLeavePage() {
 
   const [balance, setBalance] = useState<TypeBalance[]>([]);
   const [leaves, setLeaves] = useState<Leave[]>([]);
+  const [wof, setWof] = useState<Wof | null>(null);
   const [loading, setLoading] = useState(true);
 
   // apply form
@@ -89,15 +98,19 @@ export default function PortalLeavePage() {
     let on = true;
     (async () => {
       try {
-        const [bal, list] = await Promise.all([
+        const [bal, list, wofRes] = await Promise.all([
           apiClient.get<{ types: TypeBalance[] }>("/api/v1/me/leave-balance", { params: { year: fYear } }),
           apiClient.get<Leave[]>("/api/v1/me/leaves", {
             params: { year: fYear, status: fStatus || undefined },
           }),
+          // WOF is a "today" balance, not year-scoped. Tolerate its failure so a
+          // WOF hiccup never blanks the whole Leave page.
+          apiClient.get<Wof | null>("/api/v1/me/wof").catch(() => ({ data: null as Wof | null })),
         ]);
         if (on) {
           setBalance(bal.data.types);
           setLeaves(list.data);
+          setWof(wofRes.data);
         }
       } catch (e) {
         if (apiErrorMessage(e, "") === "PASSWORD_CHANGE_REQUIRED") router.push("/change-password");
@@ -157,26 +170,78 @@ export default function PortalLeavePage() {
         </p>
       </div>
 
-      {/* Balance cards */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        {balance.map((b) => (
-          <Card key={b.leave_type}>
-            <CardContent className="pt-4">
-              <div className="text-sm font-semibold">{TYPE_LABEL[b.leave_type] ?? b.leave_type}</div>
-              {b.quota === null ? (
-                <div className="mt-1 text-xs text-muted-foreground">No quota</div>
-              ) : (
+      {/* Balances: the yearly leave allowances, then the separate banked Weekly-Off
+          balance — grouped so a teacher sees every entitlement in one place. */}
+      <section className="flex flex-col gap-3">
+        <div className="flex flex-col gap-0.5">
+          <h2 className="text-sm font-semibold">Leave balances ({fYear})</h2>
+          <p className="text-xs text-muted-foreground">
+            Yearly allowances set by the office. Available = Quota − Used − Pending.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {balance.map((b) => {
+            const isLwp = b.leave_type === "lwp";
+            const notSet = !isLwp && b.quota === null;
+            return (
+              <Card key={b.leave_type}>
+                <CardContent className="pt-4">
+                  <div className="text-sm font-semibold">{TYPE_LABEL[b.leave_type] ?? b.leave_type}</div>
+                  {isLwp ? (
+                    <>
+                      <div className="mt-1 text-lg font-bold">Unlimited</div>
+                      <div className="text-xs text-muted-foreground">No quota · unpaid</div>
+                    </>
+                  ) : notSet ? (
+                    <>
+                      <div className="mt-1 text-lg font-semibold text-muted-foreground">Not set</div>
+                      <div className="text-xs text-muted-foreground">Allowance not configured — ask the office.</div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="mt-1 text-2xl font-bold">{b.available}</div>
+                      <div className="text-xs text-muted-foreground">
+                        Quota {b.quota} · Used {b.used} · Pending {b.pending}
+                      </div>
+                    </>
+                  )}
+                </CardContent>
+              </Card>
+            );
+          })}
+        </div>
+
+        {/* Weekly-Off (comp) balance — a different kind of entitlement, earned by
+            working extra days. Surfaced here so it isn't missed; the day-by-day
+            detail lives on the Attendance screen. */}
+        <Card className="border-l-4 border-l-primary">
+          <CardContent className="flex flex-wrap items-center justify-between gap-3 pt-4">
+            <div className="min-w-0">
+              <div className="text-sm font-semibold">Weekly-Off balance · earned</div>
+              <p className="text-xs text-muted-foreground">
+                Off-days you’ve banked by working weekends or extra days. This is separate from the
+                leave allowances above — open your Attendance page for the full day-by-day history.
+              </p>
+            </div>
+            <div className="shrink-0 text-right">
+              {wof ? (
                 <>
-                  <div className="mt-1 text-2xl font-bold">{b.available}</div>
+                  <div className="text-2xl font-bold">{wof.balance}</div>
                   <div className="text-xs text-muted-foreground">
-                    Quota {b.quota} · Used {b.used} · Pending {b.pending}
+                    Opening {wof.opening} + Earned {wof.accrued}
                   </div>
                 </>
+              ) : (
+                <>
+                  <div className="text-lg font-semibold text-muted-foreground">Not set</div>
+                  <div className="text-xs text-muted-foreground">No opening balance yet</div>
+                </>
               )}
-            </CardContent>
-          </Card>
-        ))}
-      </div>
+            </div>
+          </CardContent>
+        </Card>
+      </section>
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,22rem)_1fr]">
         {/* Apply form */}

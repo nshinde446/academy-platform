@@ -128,6 +128,10 @@ export default function LeaveSettingsPage() {
 
   const years = Array.from({ length: 4 }, (_, i) => now.getFullYear() - i);
 
+  // Any paid type left blank or at 0 means teachers will see "Not set / 0" for it.
+  const quotaMissing =
+    !loading && canEdit && Object.values(quotas).some((v) => v === "" || Number(v) === 0);
+
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
@@ -153,6 +157,12 @@ export default function LeaveSettingsPage() {
       <Card>
         <CardContent className="flex flex-col gap-3 pt-5">
           <h2 className="text-sm font-semibold">Leave quota ({year})</h2>
+          {quotaMissing && (
+            <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+              One or more leave types are blank or 0 for {year}. Teachers will see “Not set” or
+              “0 available” for those types until you enter the days here and click Save quotas.
+            </p>
+          )}
           <div className="flex flex-wrap items-end gap-3">
             {QUOTA_TYPES.map((t) => (
               <div key={t.key} className="flex flex-col gap-1">
