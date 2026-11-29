@@ -42,6 +42,8 @@ const uploadSubjectMutate = vi.fn().mockResolvedValue({ subject_id: "phy", match
 const downloadMutate = vi.fn();
 const uploadKeyMutate = vi.fn().mockResolvedValue({ answer_key_file: "k", filename: "key.pdf" });
 const downloadKeyMutate = vi.fn();
+const clearMutate = vi.fn().mockResolvedValue({ cleared: 3 });
+const dismissMutate = vi.fn().mockResolvedValue(undefined);
 
 let activeRankList: RankListData = RANKLIST;
 
@@ -53,6 +55,8 @@ vi.mock("@/app/(dashboard)/test-portal/_hooks/use-test-portal", () => ({
   useUploadAnswerKey: () => ({ mutateAsync: uploadKeyMutate, isPending: false }),
   useDownloadAnswerKey: () => ({ mutate: downloadKeyMutate, isPending: false }),
   useResolveReview: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useClearResults: () => ({ mutateAsync: clearMutate, isPending: false }),
+  useDismissReview: () => ({ mutateAsync: dismissMutate, isPending: false }),
 }));
 
 // The resolve dialog is unit-tested on its own; stub it here so RankList renders
@@ -102,6 +106,8 @@ beforeEach(() => {
   downloadMutate.mockClear();
   uploadKeyMutate.mockClear();
   downloadKeyMutate.mockClear();
+  clearMutate.mockClear();
+  dismissMutate.mockClear();
 });
 
 describe("Test Portal RankList", () => {
@@ -193,5 +199,58 @@ describe("Test Portal RankList", () => {
     const top = screen.getByText("Aarohi A").closest("tr")!;
     const cell = within(top).getByText("186 / 200").closest("td")!;
     expect(cell.style.backgroundColor).not.toBe("");
+  });
+
+  it("shows a result summary strip (appeared, absent, highest, average, review)", () => {
+    render(<RankList branchId="br1" test={TEST} />);
+    const stats = screen.getByLabelText("Result summary");
+    expect(within(stats).getByText("Appeared").nextSibling).toHaveTextContent("2");
+    expect(within(stats).getByText("Absent").nextSibling).toHaveTextContent("1");
+    expect(within(stats).getByText("Highest").nextSibling).toHaveTextContent("186");
+    expect(within(stats).getByText("Average").nextSibling).toHaveTextContent("183");
+  });
+
+  it("keeps an upload summary on screen and warns loudly when nothing matched", async () => {
+    uploadMutate.mockResolvedValueOnce({
+      matched: 0, absent: 4, needs_review: 105, total_rows: 105, duplicates: [],
+    });
+    const user = userEvent.setup();
+    const { container } = render(<RankList branchId="br1" test={TEST} />);
+    const input = container.querySelector('input[type="file"][accept=".csv,text/csv"]') as HTMLInputElement;
+    await user.upload(input, new File(["x"], "FPT4.csv", { type: "text/csv" }));
+    const banner = await screen.findByRole("status");
+    expect(banner).toHaveTextContent("Uploaded FPT4.csv");
+    expect(banner).toHaveTextContent(/no row matched a student/i);
+    await user.click(screen.getByRole("button", { name: /dismiss upload summary/i }));
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("lists duplicate scans in the upload summary", async () => {
+    uploadMutate.mockResolvedValueOnce({
+      matched: 2, absent: 0, needs_review: 0, total_rows: 3,
+      duplicates: ["Gauri Hire (PRN 2701451) appears more than once — kept the last scan"],
+    });
+    const user = userEvent.setup();
+    const { container } = render(<RankList branchId="br1" test={TEST} />);
+    const input = container.querySelector('input[type="file"][accept=".csv,text/csv"]') as HTMLInputElement;
+    await user.upload(input, new File(["x"], "a.csv", { type: "text/csv" }));
+    expect(await screen.findByText(/Gauri Hire .* appears more than once/)).toBeInTheDocument();
+  });
+
+  it("dismisses an unwanted needs-review row", async () => {
+    const user = userEvent.setup();
+    render(<RankList branchId="br1" test={TEST} />);
+    await user.click(screen.getByRole("button", { name: /dismiss ghost/i }));
+    expect(dismissMutate).toHaveBeenCalledWith({ testId: "t1", reviewId: "r1" });
+  });
+
+  it("clears uploaded results only after confirmation", async () => {
+    const user = userEvent.setup();
+    render(<RankList branchId="br1" test={TEST} />);
+    await user.click(screen.getByRole("button", { name: /more actions/i }));
+    await user.click(await screen.findByRole("menuitem", { name: /clear uploaded results/i }));
+    expect(clearMutate).not.toHaveBeenCalled();
+    await user.click(await screen.findByRole("button", { name: /^clear results$/i }));
+    expect(clearMutate).toHaveBeenCalledWith({ testId: "t1" });
   });
 });

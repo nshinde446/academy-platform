@@ -902,6 +902,25 @@ async def _upsert_mark(
         )
 
 
+def _match_row(row: dict, prn_to_student: dict) -> tuple[uuid.UUID | None, str]:
+    """Match a parsed CSV row to a roster student by trying every ID on the row
+    (ExternalID, Student ID, ZipGradeID…) — first roster hit wins. Returns
+    (student_id | None, the ID to record). Operators sometimes put a stream tag
+    ("Integrated") in ExternalID with the PRN in ZipGradeID, so trusting one
+    fixed column silently sends every row to review."""
+    candidates = row.get("id_candidates") or ([row["prn"]] if row.get("prn") else [])
+    for c in candidates:
+        key = (c or "").strip().lower()
+        if key and key in prn_to_student:
+            return prn_to_student[key], c
+    return None, row.get("prn") or ""
+
+
+def _dup_message(row: dict, prn: str) -> str:
+    who = row.get("name") or "—"
+    return f"{who} (PRN {prn or '—'}) appears more than once — kept the last scan"
+
+
 async def upload_result(
     session: AsyncSession,
     test_id: uuid.UUID,
@@ -947,18 +966,21 @@ async def upload_result(
     matched_ids: set[uuid.UUID] = set()
     matched = 0
     needs_review = 0
+    duplicates: list[str] = []
 
     for row in rows:
-        key = (row["prn"] or "").strip().lower()
-        if key and key in prn_to_student:
-            sid = prn_to_student[key]
+        sid, used_prn = _match_row(row, prn_to_student)
+        if sid is not None:
+            if sid in matched_ids:
+                duplicates.append(_dup_message(row, used_prn))
             await _upsert_mark(
                 session, test=test, branch_id=branch_id, student_id=sid,
                 marks=row["score"] or 0.0, is_absent=False, raw=row["raw"],
                 current_user_id=current_user_id, now=now,
             )
+            if sid not in matched_ids:
+                matched += 1
             matched_ids.add(sid)
-            matched += 1
         else:
             session.add(TestImportReview(
                 test_id=test_id, branch_id=branch_id,
@@ -1000,7 +1022,7 @@ async def upload_result(
     )
     return {
         "matched": matched, "needs_review": needs_review, "absent": absent,
-        "total_rows": len(rows),
+        "total_rows": len(rows), "duplicates": duplicates,
     }
 
 
@@ -1144,9 +1166,12 @@ async def upload_subject_csv(
                 f"subject total {subject_total}"
             )
             continue
-        key = (row["prn"] or "").strip().lower()
-        if key and key in prn_to_student:
-            sid = prn_to_student[key]
+        sid, used_prn = _match_row(row, prn_to_student)
+        if sid is not None and sid in matched_ids:
+            # Same student scanned twice: keep one mark row per subject.
+            errors.append(_dup_message(row, used_prn).replace("kept the last scan", "kept the first"))
+            continue
+        if sid is not None:
             session.add(TestSubjectMark(
                 test_id=test_id, student_id=sid, batch_id=roster.get(sid),
                 subject_id=subject_id, marks_obtained=marks, absent=False,
@@ -1635,3 +1660,192 @@ async def submit_responses(
         "students_marked": len(touched_students),
         "errors": errors,
     }
+
+
+# ─── Test Portal: manage tests (edit / clear results / dismiss review) ────────
+
+
+async def _portal_test(session: AsyncSession, test_id: uuid.UUID, branch_id: uuid.UUID):
+    test = await test_repository.get_test_by_id(session, test_id)
+    if not test:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Test not found")
+    if test.branch_id != branch_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No access to this branch")
+    return test
+
+
+async def update_test_details(
+    session: AsyncSession,
+    test_id: uuid.UUID,
+    branch_id: uuid.UUID,
+    data: dict,
+    current_user_id: uuid.UUID,
+    ip_address: str | None = None,
+):
+    """Edit a test's header fields (name, date, total marks, OMR type, per-subject
+    totals). Batches/subjects stay fixed — changing those would orphan uploaded
+    marks; delete and re-create the test instead. Existing marks are re-scaled to
+    a changed total so percentages and grades stay correct."""
+    test = await _portal_test(session, test_id, branch_id)
+    old = {
+        "name": test.name, "total_marks": test.total_marks,
+        "scheduled_at": test.scheduled_at.isoformat() if test.scheduled_at else None,
+        "omr_type": test.omr_type,
+    }
+
+    if data.get("name") is not None:
+        name = data["name"].strip()
+        if not name:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Name is required")
+        test.name = name
+    if "scheduled_at" in data:
+        test.scheduled_at = data["scheduled_at"]
+    if "omr_type" in data:
+        test.omr_type = data["omr_type"] or None
+
+    new_total = data.get("total_marks")
+    subject_totals = data.get("subject_totals") or {}
+    if subject_totals:
+        ts_rows = (await session.execute(
+            select(TestSubject).where(
+                TestSubject.test_id == test_id, TestSubject.is_deleted == False,
+            )
+        )).scalars().all()
+        by_subject = {str(t.subject_id): t for t in ts_rows}
+        for sid, total in subject_totals.items():
+            ts = by_subject.get(str(sid))
+            if ts is None:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Subject is not part of this test",
+                )
+            if total is None or total <= 0:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Subject total marks must be greater than 0",
+                )
+            ts.total_marks = float(total)
+        # Per-subject test: the overall total is always the sum of the subjects.
+        new_total = sum((t.total_marks or 0.0) for t in ts_rows)
+
+    if new_total is not None:
+        if new_total <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Total marks must be greater than 0",
+            )
+        if new_total != test.total_marks:
+            test.total_marks = float(new_total)
+            for m in (await session.execute(
+                select(StudentMark).where(
+                    StudentMark.test_id == test_id, StudentMark.is_deleted == False,
+                )
+            )).scalars().all():
+                m.max_marks = test.total_marks
+                if not m.is_absent:
+                    m.percentage = (m.marks_obtained or 0.0) / test.total_marks * 100
+                    m.grade = _calculate_grade(m.percentage)
+
+    await session.flush()
+    await audit_service.log_action(
+        session,
+        user_id=current_user_id,
+        action="UPDATE",
+        table_name="tests",
+        record_id=test.id,
+        old_values=old,
+        new_values={
+            "name": test.name, "total_marks": test.total_marks,
+            "scheduled_at": test.scheduled_at.isoformat() if test.scheduled_at else None,
+            "omr_type": test.omr_type,
+        },
+        ip_address=ip_address,
+        branch_id=branch_id,
+    )
+    return await get_test(session, test_id, branch_id)
+
+
+async def clear_results(
+    session: AsyncSession,
+    test_id: uuid.UUID,
+    branch_id: uuid.UUID,
+    current_user_id: uuid.UUID,
+    ip_address: str | None = None,
+) -> dict:
+    """Soft-delete every uploaded result for a test (aggregate marks, per-subject
+    marks, and review rows) so a wrong file can be wiped and re-uploaded cleanly.
+    The test itself and its answer key stay."""
+    test = await _portal_test(session, test_id, branch_id)
+    cleared = 0
+    for model in (StudentMark, TestSubjectMark, TestImportReview):
+        for r in (await session.execute(
+            select(model).where(model.test_id == test_id, model.is_deleted == False)
+        )).scalars().all():
+            r.is_deleted = True
+            if model is StudentMark:
+                cleared += 1
+    await session.flush()
+    await audit_service.log_action(
+        session,
+        user_id=current_user_id,
+        action="DELETE",
+        table_name="student_marks",
+        record_id=test.id,
+        old_values={"cleared_marks": cleared},
+        ip_address=ip_address,
+        branch_id=branch_id,
+    )
+    return {"cleared": cleared}
+
+
+async def dismiss_review(
+    session: AsyncSession,
+    test_id: uuid.UUID,
+    review_id: uuid.UUID,
+    branch_id: uuid.UUID,
+    current_user_id: uuid.UUID,
+    ip_address: str | None = None,
+) -> None:
+    """Discard an unmatched row that should not count (a stray or practice sheet,
+    a student from another batch) without assigning it to anyone."""
+    await _portal_test(session, test_id, branch_id)
+    review = (await session.execute(
+        select(TestImportReview).where(
+            TestImportReview.id == review_id,
+            TestImportReview.test_id == test_id,
+            TestImportReview.is_deleted == False,
+        )
+    )).scalar_one_or_none()
+    if not review:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Review row not found")
+    review.is_deleted = True
+    await session.flush()
+    await audit_service.log_action(
+        session,
+        user_id=current_user_id,
+        action="DELETE",
+        table_name="test_import_review",
+        record_id=review_id,
+        old_values={"csv_prn": review.csv_prn, "csv_name": review.csv_name},
+        ip_address=ip_address,
+        branch_id=branch_id,
+    )
+
+
+async def portal_summary(session: AsyncSession, branch_id: uuid.UUID) -> list[dict]:
+    """Per-test result counts for the Test Portal list (status badges): students
+    appeared / absent and open review rows, for every non-deleted TEST paper."""
+    test_ids = await test_repository.list_portal_test_ids(session, branch_id)
+    if not test_ids:
+        return []
+    marks = await test_repository.mark_counts_by_test(session, test_ids)
+    reviews = await test_repository.open_review_counts_by_test(session, test_ids)
+    return [
+        {
+            "test_id": tid,
+            "appeared": marks.get(tid, (0, 0))[0],
+            "absent": marks.get(tid, (0, 0))[1],
+            "needs_review": reviews.get(tid, 0),
+        }
+        for tid in test_ids
+    ]

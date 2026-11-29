@@ -238,6 +238,8 @@ class UploadResultSummary(BaseModel):
     needs_review: int
     absent: int
     total_rows: int
+    # Students scanned more than once (one human-readable line each).
+    duplicates: list[str] = []
 
 
 class SubjectUploadSummary(BaseModel):
@@ -269,6 +271,30 @@ class SubjectColumn(BaseModel):
     subject_id: uuid.UUID
     subject_name: str
     total_marks: float | None = None
+
+
+class TestUpdate(BaseModel):
+    """Editable test header fields (Test Portal edit). Batches and subjects are
+    fixed once created — changing them would orphan uploaded marks."""
+    name: str | None = None
+    scheduled_at: datetime | None = None
+    total_marks: float | None = None
+    omr_type: str | None = None
+    # Per-subject flow: {subject_id: total_marks}; the overall total becomes
+    # their sum.
+    subject_totals: dict[uuid.UUID, float] | None = None
+
+
+class PortalTestSummary(BaseModel):
+    """Result counts for one test in the Test Portal list."""
+    test_id: uuid.UUID
+    appeared: int
+    absent: int
+    needs_review: int
+
+
+class ClearResultsResult(BaseModel):
+    cleared: int
 
 
 class ReviewRow(BaseModel):

@@ -14,7 +14,17 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { TableSkeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/components/ui/toast";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { apiErrorMessage } from "@/lib/api-error";
+import {
+  useClearResults,
+  useDismissReview,
   useDownloadAnswerKey,
   useDownloadRankList,
   useRankList,
@@ -25,6 +35,17 @@ import {
 import type { ReviewRow, TestSummary } from "../_schemas/test-portal";
 import { cellColor, columnBounds } from "../_lib/color-scale";
 import { ResolveReviewDialog } from "./resolve-review-dialog";
+import { ResultStats } from "./result-stats";
+
+// What the last upload did, shown as a banner until dismissed — a toast
+// disappears before anyone reads "0 matched · 105 to review".
+interface UploadOutcome {
+  title: string;
+  matched: number;
+  absent: number;
+  review: number;
+  notes: string[];
+}
 
 // "Physics (50)" — the max marks come straight from the test setup, so a test
 // with Physics 25 or Maths 120 shows correctly. Bare label when unknown.
@@ -49,7 +70,11 @@ export function RankList({
   const download = useDownloadRankList(branchId);
   const uploadKey = useUploadAnswerKey(branchId);
   const downloadKey = useDownloadAnswerKey(branchId);
+  const clearResults = useClearResults(branchId);
+  const dismissReview = useDismissReview(branchId);
   const [resolving, setResolving] = useState<ReviewRow | null>(null);
+  const [outcome, setOutcome] = useState<UploadOutcome | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
   // Which subject's per-subject CSV is being picked (per-subject flow).
   const [pendingSubject, setPendingSubject] = useState<{ id: string; name: string } | null>(null);
   const rl = query.data;
@@ -90,13 +115,16 @@ export function RankList({
         subjectId: target.id,
         file,
       });
-      const extra = res.errors.length ? ` · ${res.errors.length} error(s)` : "";
-      toast.success(
-        `${target.name} uploaded`,
-        `${res.matched} matched · ${res.absent} absent · ${res.unmatched} to review${extra}`,
-      );
-    } catch {
-      toast.error("Upload failed", "Check the CSV and try again.");
+      setOutcome({
+        title: `${target.name} uploaded from ${file.name}`,
+        matched: res.matched,
+        absent: res.absent,
+        review: res.unmatched,
+        notes: res.errors,
+      });
+      toast.success(`${target.name} uploaded`, `${res.matched} matched`);
+    } catch (err) {
+      toast.error("Upload failed", apiErrorMessage(err, "Check the CSV and try again."));
     }
   }
 
@@ -106,12 +134,16 @@ export function RankList({
     if (!file) return;
     try {
       const res = await upload.mutateAsync({ testId: test.id, file });
-      toast.success(
-        "Result uploaded",
-        `${res.matched} matched · ${res.absent} absent · ${res.needs_review} to review`,
-      );
-    } catch {
-      toast.error("Upload failed", "Check the CSV and try again.");
+      setOutcome({
+        title: `Uploaded ${file.name}`,
+        matched: res.matched,
+        absent: res.absent,
+        review: res.needs_review,
+        notes: res.duplicates ?? [],
+      });
+      toast.success("Result uploaded", `${res.matched} matched`);
+    } catch (err) {
+      toast.error("Upload failed", apiErrorMessage(err, "Check the CSV and try again."));
     }
   }
 
@@ -122,10 +154,21 @@ export function RankList({
     try {
       await uploadKey.mutateAsync({ testId: test.id, file });
       toast.success("Answer key saved", file.name);
-    } catch {
-      toast.error("Upload failed", "Could not save the answer key.");
+    } catch (err) {
+      toast.error("Upload failed", apiErrorMessage(err, "Could not save the answer key."));
     }
   }
+
+  async function onDismiss(r: ReviewRow) {
+    try {
+      await dismissReview.mutateAsync({ testId: test.id, reviewId: r.id });
+    } catch (err) {
+      toast.error("Could not dismiss", apiErrorMessage(err, "Try again."));
+    }
+  }
+
+  const hasResults =
+    !!rl && (rl.ranked.length > 0 || rl.absentees.length > 0 || rl.needs_review.length > 0);
 
   return (
     <div className="flex flex-col gap-4">
@@ -231,12 +274,34 @@ export function RankList({
             Answer key
           </Button>
         )}
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <Button size="sm" variant="ghost" aria-label="More actions">
+                More ▾
+              </Button>
+            }
+          />
+          <DropdownMenuContent align="start">
+            <DropdownMenuItem
+              destructive
+              disabled={!hasResults || clearResults.isPending}
+              onClick={() => setConfirmClear(true)}
+            >
+              Clear uploaded results
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
         {rl && rl.needs_review.length > 0 && (
           <Badge variant="warning" className="ml-auto">
             {rl.needs_review.length} row{rl.needs_review.length === 1 ? "" : "s"} need review
           </Badge>
         )}
       </div>
+
+      {outcome && <UploadOutcomeBanner outcome={outcome} onClose={() => setOutcome(null)} />}
+
+      {rl && hasResults && <ResultStats rankList={rl} />}
 
       {/* Unmatched rows — actionable so the admin can assign each to a student. */}
       {rl && rl.needs_review.length > 0 && (
@@ -246,9 +311,10 @@ export function RankList({
             <p className="text-xs text-muted-foreground">
               These scanned rows didn&apos;t match a student in this batch (a PRN
               typo, or a student who sat the test outside their batch). Assign each
-              to the right student to add their mark.
+              to the right student to add their mark, or dismiss a sheet that
+              shouldn&apos;t count.
             </p>
-            <div className="flex flex-col divide-y rounded-lg border">
+            <div className="flex max-h-72 flex-col divide-y overflow-y-auto rounded-lg border">
               {rl.needs_review.map((r) => (
                 <div
                   key={r.id}
@@ -260,9 +326,20 @@ export function RankList({
                     </span>
                     {r.csv_name ? <span className="ml-2">{r.csv_name}</span> : null}
                   </span>
-                  <Button size="xs" variant="outline" onClick={() => setResolving(r)}>
-                    Resolve
-                  </Button>
+                  <span className="flex shrink-0 gap-1">
+                    <Button size="xs" variant="outline" onClick={() => setResolving(r)}>
+                      Resolve
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      disabled={dismissReview.isPending}
+                      onClick={() => onDismiss(r)}
+                      aria-label={`Dismiss ${r.csv_name || r.csv_prn || "row"}`}
+                    >
+                      Dismiss
+                    </Button>
+                  </span>
                 </div>
               ))}
             </div>
@@ -355,6 +432,20 @@ export function RankList({
         </div>
       )}
 
+      <ConfirmDialog
+        open={confirmClear}
+        onOpenChange={setConfirmClear}
+        title="Clear uploaded results?"
+        description={`Removes every mark, absentee and review row for “${test.name}” so you can upload a corrected file. The test itself and its answer key stay.`}
+        confirmLabel="Clear results"
+        destructive
+        onConfirm={async () => {
+          await clearResults.mutateAsync({ testId: test.id });
+          setOutcome(null);
+          toast.success("Results cleared", test.name);
+        }}
+      />
+
       <ResolveReviewDialog
         key={resolving?.id ?? "none"}
         branchId={branchId}
@@ -365,6 +456,52 @@ export function RankList({
           if (!o) setResolving(null);
         }}
       />
+    </div>
+  );
+}
+
+function UploadOutcomeBanner({
+  outcome,
+  onClose,
+}: {
+  outcome: UploadOutcome;
+  onClose: () => void;
+}) {
+  // Nothing matched → almost always the wrong test/batch or an ID problem; say
+  // so plainly instead of leaving a wall of "needs review" rows.
+  const nothingMatched = outcome.matched === 0 && outcome.review > 0;
+  const tone = nothingMatched
+    ? "border-destructive/40 bg-destructive/5"
+    : outcome.review > 0 || outcome.notes.length > 0
+      ? "border-warning/40 bg-warning/5"
+      : "border-success/40 bg-success/5";
+  return (
+    <div role="status" className={`flex flex-col gap-1.5 rounded-lg border px-3 py-2 text-sm ${tone}`}>
+      <div className="flex items-start justify-between gap-2">
+        <p className="min-w-0 break-words font-medium">{outcome.title}</p>
+        <Button size="xs" variant="ghost" onClick={onClose} aria-label="Dismiss upload summary">
+          ✕
+        </Button>
+      </div>
+      <p className="tabular-nums">
+        <strong>{outcome.matched}</strong> matched · <strong>{outcome.absent}</strong> absent ·{" "}
+        <strong>{outcome.review}</strong> to review
+      </p>
+      {nothingMatched && (
+        <p className="text-destructive">
+          No row matched a student in this test&apos;s batch. Check you picked the
+          right test, and that the sheets carry the students&apos; PRNs (ZipGrade
+          Student ID).
+        </p>
+      )}
+      {outcome.notes.length > 0 && (
+        <ul className="list-disc pl-5 text-xs text-muted-foreground">
+          {outcome.notes.slice(0, 8).map((n) => (
+            <li key={n}>{n}</li>
+          ))}
+          {outcome.notes.length > 8 && <li>…and {outcome.notes.length - 8} more</li>}
+        </ul>
+      )}
     </div>
   );
 }

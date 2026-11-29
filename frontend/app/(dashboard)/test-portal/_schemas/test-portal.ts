@@ -41,6 +41,33 @@ export interface UploadResultSummary {
   needs_review: number;
   absent: number;
   total_rows: number;
+  // Students scanned more than once (one readable line each).
+  duplicates?: string[];
+}
+
+// Result counts per test for the list's status badges.
+export interface PortalTestSummary {
+  test_id: string;
+  appeared: number;
+  absent: number;
+  needs_review: number;
+}
+
+export type TestStatus = "awaiting" | "review" | "ready";
+
+// Where a test stands: no results yet, results with rows to review, or ready.
+export function testStatus(s: PortalTestSummary | undefined): TestStatus {
+  if (!s || s.appeared + s.absent + s.needs_review === 0) return "awaiting";
+  return s.needs_review > 0 ? "review" : "ready";
+}
+
+// Editable header fields (batches/subjects are fixed once created).
+export interface TestUpdateInput {
+  name?: string;
+  scheduled_at?: string | null;
+  total_marks?: number;
+  omr_type?: string | null;
+  subject_totals?: Record<string, number>;
 }
 
 export interface SubjectUploadSummary {
