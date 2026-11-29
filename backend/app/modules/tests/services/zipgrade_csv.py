@@ -4,7 +4,12 @@ ZipGrade's exported results CSV has one row per scanned student. Header names
 vary a little by app version/export, so this parser resolves columns by a set of
 tolerant aliases rather than fixed positions. The fields we need per row:
 
-    prn      the Student ID marked on the OMR sheet (our match key = PRN)
+    prn      the best-guess Student ID / PRN for display + review
+    id_candidates  every non-blank ID on the row (ExternalID, Student ID,
+             ZipGradeID…), in preference order — the service matches whichever
+             one is in the roster. Operators sometimes type a stream tag
+             ("Integrated", "Regular") into ExternalID while the real PRN sits in
+             ZipGradeID, so no single column can be trusted on its own.
     name     the student's name (display / review only)
     score    marks earned (ZipGrade already scored the sheet)
     total    possible marks (for reference / percent)
@@ -77,6 +82,55 @@ def _to_float(value: Any) -> float | None:
         return None
 
 
+def _id_columns(header_map: dict[str, str]) -> list[str]:
+    """Every header that may carry a student identifier, in preference order:
+    explicit PRN / Student ID / ExternalID columns first, ZipGradeID last."""
+    cols: list[str] = []
+    for alias in _PRN_ALIASES + _ZIPGRADE_ID_ALIASES:
+        col = header_map.get(alias)
+        if col and col not in cols:
+            cols.append(col)
+    return cols
+
+
+def _clean_id(value: Any) -> str:
+    """Normalise an ID cell: strip, and drop a spurious ``.0`` that spreadsheet
+    round-trips add to numeric IDs (``2701503.0`` -> ``2701503``)."""
+    s = str(value or "").strip()
+    if s.endswith(".0") and s[:-2].isdigit():
+        s = s[:-2]
+    return s
+
+
+def _id_candidates(raw: dict[str, Any], id_cols: list[str]) -> list[str]:
+    out: list[str] = []
+    for col in id_cols:
+        v = _clean_id(raw.get(col))
+        if v and v not in out:
+            out.append(v)
+    return out
+
+
+def _best_prn(candidates: list[str]) -> str:
+    """The ID to show when nothing matches the roster: prefer one containing a
+    digit (a PRN / roll number) over a word like "Integrated" or "Regular"."""
+    for c in candidates:
+        if any(ch.isdigit() for ch in c):
+            return c
+    return candidates[0] if candidates else ""
+
+
+def _row_name(raw, name_col, first_col, last_col) -> str:
+    if name_col:
+        return (raw.get(name_col) or "").strip()
+    return " ".join(
+        p for p in [
+            (raw.get(first_col) or "").strip() if first_col else "",
+            (raw.get(last_col) or "").strip() if last_col else "",
+        ] if p
+    ).strip()
+
+
 def score_from_raw(raw: dict[str, Any]) -> tuple[float | None, float | None, float | None]:
     """Re-derive (score, total, percent) from a single stored raw ZipGrade row.
 
@@ -114,7 +168,7 @@ def parse_zipgrade_csv(content: bytes) -> list[dict[str, Any]]:
     if not prn_col and not zip_col:
         raise ZipGradeCsvError(
             "Could not find a Student ID / PRN column in the CSV. "
-            f"Columns seen: {', '.join(reader.fieldnames)}"
+            f"Columns seen: {', '.join(reader.fieldnames[:15])}"
         )
     name_col = _pick(header_map, _NAME_ALIASES)
     first_col = _pick(header_map, _FIRST_ALIASES)
@@ -123,26 +177,19 @@ def parse_zipgrade_csv(content: bytes) -> list[dict[str, Any]]:
     total_col = _pick(header_map, _TOTAL_ALIASES)
     percent_col = _pick(header_map, _PERCENT_ALIASES)
 
+    id_cols = _id_columns(header_map)
+
     rows: list[dict[str, Any]] = []
     for raw in reader:
-        prn = (raw.get(prn_col) or "").strip() if prn_col else ""
-        # Fall back to the ZipGrade ID when the explicit PRN/ExternalID is blank.
-        if not prn and zip_col:
-            prn = (raw.get(zip_col) or "").strip()
-        if name_col:
-            name = (raw.get(name_col) or "").strip()
-        else:
-            name = " ".join(
-                p for p in [
-                    (raw.get(first_col) or "").strip() if first_col else "",
-                    (raw.get(last_col) or "").strip() if last_col else "",
-                ] if p
-            ).strip()
+        candidates = _id_candidates(raw, id_cols)
+        prn = _best_prn(candidates)
+        name = _row_name(raw, name_col, first_col, last_col)
         # Skip fully-blank trailing rows.
         if not prn and not name:
             continue
         rows.append({
             "prn": prn,
+            "id_candidates": candidates,
             "name": name,
             "score": _to_float(raw.get(score_col)) if score_col else None,
             "total": _to_float(raw.get(total_col)) if total_col else None,
@@ -173,25 +220,30 @@ def parse_subject_marks_csv(content: bytes) -> list[dict[str, Any]]:
         raise ZipGradeCsvError("CSV has no header row")
 
     header_map = {_norm(h): h for h in reader.fieldnames if h}
-    prn_col = _pick(header_map, _PRN_ALIASES)
+    id_cols = _id_columns(header_map)
     marks_col = _pick(header_map, _SCORE_ALIASES)
-    if not prn_col or not marks_col:
+    if not id_cols or not marks_col:
         raise ZipGradeCsvError(
             "The marks CSV needs a Student Name, a PRN, and a Marks Obtained "
-            f"column. Columns seen: {', '.join(reader.fieldnames)}"
+            "column (a ZipGrade export works too). "
+            f"Columns seen: {', '.join(reader.fieldnames[:15])}"
         )
     name_col = _pick(header_map, _NAME_ALIASES)
+    first_col = _pick(header_map, _FIRST_ALIASES)
+    last_col = _pick(header_map, _LAST_ALIASES)
 
     rows: list[dict[str, Any]] = []
     for raw in reader:
-        prn = (raw.get(prn_col) or "").strip()
-        name = (raw.get(name_col) or "").strip() if name_col else ""
+        candidates = _id_candidates(raw, id_cols)
+        prn = _best_prn(candidates)
+        name = _row_name(raw, name_col, first_col, last_col)
         marks_cell = raw.get(marks_col)
         # Skip fully-blank trailing rows.
         if not prn and not name and not (marks_cell or "").strip():
             continue
         rows.append({
             "prn": prn,
+            "id_candidates": candidates,
             "name": name,
             "marks": _to_float(marks_cell),
             "raw": dict(raw),

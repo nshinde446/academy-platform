@@ -11,8 +11,10 @@ from app.modules.auth.permissions.rbac import get_current_user, require_roles
 from app.modules.tests.schemas.test_schemas import (
     AnswerKeyInfo,
     AutoPickRequest,
+    ClearResultsResult,
     MarkBatchSubmit,
     MarkResponse,
+    PortalTestSummary,
     QuestionBulkAction,
     QuestionBulkResult,
     QuestionCreate,
@@ -27,6 +29,7 @@ from app.modules.tests.schemas.test_schemas import (
     TestQuestionsAdd,
     TestReportResponse,
     TestResponse,
+    TestUpdate,
     SubjectUploadSummary,
     UploadResultSummary,
 )
@@ -257,6 +260,34 @@ async def list_tests(
     return await test_service.list_tests(session, branch_id, batch_id, subject_id, offset, limit)
 
 
+@tests_router.get("/portal-summary", response_model=list[PortalTestSummary])
+async def portal_summary(
+    branch_id: uuid.UUID = Query(...),
+    current_user: dict = Depends(require_roles(_PORTAL_VIEW_ROLES)),
+    session: AsyncSession = Depends(get_db),
+):
+    """Per-test result counts (appeared / absent / needs review) for the Test
+    Portal list's status badges."""
+    return await test_service.portal_summary(session, branch_id)
+
+
+@tests_router.patch("/{test_id}", response_model=TestResponse)
+async def update_test(
+    test_id: uuid.UUID,
+    body: TestUpdate,
+    request: Request,
+    branch_id: uuid.UUID = Query(...),
+    current_user: dict = Depends(require_roles(_PORTAL_ROLES)),
+    session: AsyncSession = Depends(get_db),
+):
+    """Edit a test's name, date, total marks, OMR type, or per-subject totals."""
+    return await test_service.update_test_details(
+        session, test_id, branch_id, body.model_dump(exclude_unset=True),
+        current_user["user_id"],
+        request.client.host if request.client else None,
+    )
+
+
 @tests_router.get("/{test_id}", response_model=TestResponse)
 async def get_test(
     test_id: uuid.UUID,
@@ -346,10 +377,11 @@ async def delete_test(
     test_id: uuid.UUID,
     request: Request,
     branch_id: uuid.UUID = Query(...),
-    current_user: dict = Depends(require_roles(["super_admin", "academic_head"])),
+    current_user: dict = Depends(require_roles(_PORTAL_ROLES)),
     session: AsyncSession = Depends(get_db),
 ):
-    """Soft-delete a paper/test draft from /papers."""
+    """Soft-delete a paper/test (from /papers or the Test Portal). The same roles
+    that create a test can remove it; the row stays for audit/restore."""
     await test_service.delete_test(
         session, test_id, branch_id, current_user["user_id"],
         request.client.host if request.client else None,
@@ -496,6 +528,38 @@ async def resolve_review(
     return await test_service.resolve_review(
         session, test_id, review_id, body.student_id, branch_id,
         current_user["user_id"],
+        request.client.host if request.client else None,
+    )
+
+
+@tests_router.delete("/{test_id}/review/{review_id}", status_code=204)
+async def dismiss_review(
+    test_id: uuid.UUID,
+    review_id: uuid.UUID,
+    request: Request,
+    branch_id: uuid.UUID = Query(...),
+    current_user: dict = Depends(require_roles(_MARKS_ENTRY_ROLES)),
+    session: AsyncSession = Depends(get_db),
+):
+    """Discard an unmatched row that shouldn't count, without assigning it."""
+    await test_service.dismiss_review(
+        session, test_id, review_id, branch_id, current_user["user_id"],
+        request.client.host if request.client else None,
+    )
+
+
+@tests_router.delete("/{test_id}/results", response_model=ClearResultsResult)
+async def clear_results(
+    test_id: uuid.UUID,
+    request: Request,
+    branch_id: uuid.UUID = Query(...),
+    current_user: dict = Depends(require_roles(_MARKS_ENTRY_ROLES)),
+    session: AsyncSession = Depends(get_db),
+):
+    """Wipe every uploaded result for a test (soft delete) so it can be
+    re-uploaded from scratch. The test and its answer key stay."""
+    return await test_service.clear_results(
+        session, test_id, branch_id, current_user["user_id"],
         request.client.host if request.client else None,
     )
 

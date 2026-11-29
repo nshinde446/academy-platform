@@ -1,6 +1,6 @@
 import uuid
 
-from sqlalchemy import select, func
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.academic.models.academic_models import Subject
@@ -10,6 +10,7 @@ from app.modules.tests.models.test_models import (
     StudentMark,
     StudentResponse,
     Test,
+    TestImportReview,
     TestQuestion,
 )
 
@@ -566,3 +567,44 @@ async def upsert_student_mark(
     session.add(row)
     await session.flush()
     return row
+
+
+# ─── Test Portal summary counts ───────────────────────────────────────────────
+
+
+async def list_portal_test_ids(session: AsyncSession, branch_id: uuid.UUID) -> list[uuid.UUID]:
+    return list((await session.execute(
+        select(Test.id).where(
+            Test.branch_id == branch_id, Test.is_deleted == False,
+            Test.paper_type == "TEST",
+        )
+    )).scalars().all())
+
+
+async def mark_counts_by_test(
+    session: AsyncSession, test_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, tuple[int, int]]:
+    """test_id -> (appeared, absent) over non-deleted StudentMark rows."""
+    rows = (await session.execute(
+        select(
+            StudentMark.test_id,
+            func.sum(case((StudentMark.is_absent == False, 1), else_=0)),
+            func.sum(case((StudentMark.is_absent == True, 1), else_=0)),
+        ).where(
+            StudentMark.test_id.in_(test_ids), StudentMark.is_deleted == False,
+        ).group_by(StudentMark.test_id)
+    )).all()
+    return {tid: (int(a or 0), int(b or 0)) for tid, a, b in rows}
+
+
+async def open_review_counts_by_test(
+    session: AsyncSession, test_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, int]:
+    rows = (await session.execute(
+        select(TestImportReview.test_id, func.count()).where(
+            TestImportReview.test_id.in_(test_ids),
+            TestImportReview.is_deleted == False,
+            TestImportReview.resolved == False,
+        ).group_by(TestImportReview.test_id)
+    )).all()
+    return {tid: int(n) for tid, n in rows}

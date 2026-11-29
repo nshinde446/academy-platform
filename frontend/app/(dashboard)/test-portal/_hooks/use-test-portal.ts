@@ -1,10 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import apiClient from "@/services/api-client";
 import type {
+  PortalTestSummary,
   RankList,
   ScheduleTestInput,
   SubjectUploadSummary,
   TestSummary,
+  TestUpdateInput,
   UploadResultSummary,
 } from "../_schemas/test-portal";
 
@@ -13,7 +15,19 @@ export const testPortalKeys = {
   tests: (branchId: string) => [...testPortalKeys.all, "tests", branchId] as const,
   ranklist: (branchId: string, testId: string) =>
     [...testPortalKeys.all, "ranklist", branchId, testId] as const,
+  summary: (branchId: string) => [...testPortalKeys.all, "summary", branchId] as const,
 };
+
+// After results change, refresh both the test's rank list and the list badges.
+function invalidateResults(
+  qc: ReturnType<typeof useQueryClient>,
+  branchId: string | undefined,
+  testId: string,
+) {
+  if (!branchId) return;
+  qc.invalidateQueries({ queryKey: testPortalKeys.ranklist(branchId, testId) });
+  qc.invalidateQueries({ queryKey: testPortalKeys.summary(branchId) });
+}
 
 // Scheduled tests for the branch (paper_type TEST included). Filtered client-side
 // to the OMR test-portal tests.
@@ -61,13 +75,7 @@ export function useUploadResult(branchId: string | undefined) {
       );
       return res.data;
     },
-    onSuccess: (_data, vars) => {
-      if (branchId) {
-        qc.invalidateQueries({
-          queryKey: testPortalKeys.ranklist(branchId, vars.testId),
-        });
-      }
-    },
+    onSuccess: (_data, vars) => invalidateResults(qc, branchId, vars.testId),
   });
 }
 
@@ -93,13 +101,7 @@ export function useUploadSubjectCsv(branchId: string | undefined) {
       );
       return res.data;
     },
-    onSuccess: (_data, vars) => {
-      if (branchId) {
-        qc.invalidateQueries({
-          queryKey: testPortalKeys.ranklist(branchId, vars.testId),
-        });
-      }
-    },
+    onSuccess: (_data, vars) => invalidateResults(qc, branchId, vars.testId),
   });
 }
 
@@ -137,13 +139,7 @@ export function useResolveReview(branchId: string | undefined) {
       );
       return res.data;
     },
-    onSuccess: (_data, vars) => {
-      if (branchId) {
-        qc.invalidateQueries({
-          queryKey: testPortalKeys.ranklist(branchId, vars.testId),
-        });
-      }
-    },
+    onSuccess: (_data, vars) => invalidateResults(qc, branchId, vars.testId),
   });
 }
 
@@ -212,5 +208,91 @@ export function useDownloadRankList(branchId: string | undefined) {
       a.remove();
       URL.revokeObjectURL(url);
     },
+  });
+}
+
+// Per-test result counts for the list (status badges).
+export function usePortalSummary(branchId: string | undefined) {
+  return useQuery<Record<string, PortalTestSummary>>({
+    queryKey: testPortalKeys.summary(branchId!),
+    queryFn: async () => {
+      const res = await apiClient.get<PortalTestSummary[]>(
+        "/api/v1/tests/portal-summary",
+        { params: { branch_id: branchId } },
+      );
+      return Object.fromEntries(res.data.map((s) => [s.test_id, s]));
+    },
+    enabled: !!branchId,
+  });
+}
+
+// Edit a test's name / date / totals / OMR type.
+export function useUpdateTest(branchId: string | undefined) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ testId, data }: { testId: string; data: TestUpdateInput }) => {
+      const res = await apiClient.patch<TestSummary>(`/api/v1/tests/${testId}`, data, {
+        params: { branch_id: branchId },
+      });
+      return res.data;
+    },
+    onSuccess: (_data, vars) => {
+      if (!branchId) return;
+      qc.invalidateQueries({ queryKey: testPortalKeys.tests(branchId) });
+      invalidateResults(qc, branchId, vars.testId);
+    },
+  });
+}
+
+// Delete one or more tests (soft delete). Reports how many failed so a partial
+// failure isn't silent.
+export function useDeleteTests(branchId: string | undefined) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (testIds: string[]) => {
+      const results = await Promise.allSettled(
+        testIds.map((id) =>
+          apiClient.delete(`/api/v1/tests/${id}`, { params: { branch_id: branchId } }),
+        ),
+      );
+      const failed = results.filter((r) => r.status === "rejected").length;
+      if (failed === testIds.length) {
+        throw (results[0] as PromiseRejectedResult).reason;
+      }
+      return { deleted: testIds.length - failed, failed };
+    },
+    onSettled: () => {
+      if (!branchId) return;
+      qc.invalidateQueries({ queryKey: testPortalKeys.tests(branchId) });
+      qc.invalidateQueries({ queryKey: testPortalKeys.summary(branchId) });
+    },
+  });
+}
+
+// Wipe a test's uploaded results so it can be re-uploaded cleanly.
+export function useClearResults(branchId: string | undefined) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ testId }: { testId: string }) => {
+      const res = await apiClient.delete<{ cleared: number }>(
+        `/api/v1/tests/${testId}/results`,
+        { params: { branch_id: branchId } },
+      );
+      return res.data;
+    },
+    onSuccess: (_data, vars) => invalidateResults(qc, branchId, vars.testId),
+  });
+}
+
+// Discard an unmatched review row without assigning it.
+export function useDismissReview(branchId: string | undefined) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ testId, reviewId }: { testId: string; reviewId: string }) => {
+      await apiClient.delete(`/api/v1/tests/${testId}/review/${reviewId}`, {
+        params: { branch_id: branchId },
+      });
+    },
+    onSuccess: (_data, vars) => invalidateResults(qc, branchId, vars.testId),
   });
 }
