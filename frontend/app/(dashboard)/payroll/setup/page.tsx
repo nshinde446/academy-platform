@@ -20,6 +20,7 @@ import {
   useUpsertMonth,
   type Holiday,
 } from "@/hooks/use-payroll";
+import { FreshStartCard } from "./_components/fresh-start-card";
 
 const MONTHS = [
   "January", "February", "March", "April", "May", "June",
@@ -279,6 +280,8 @@ export default function PayrollSetupPage() {
           <p className="text-xs text-muted-foreground">Create the month first to add holidays.</p>
         )}
       </section>
+
+      {canEdit && <FreshStartCard branchId={branchId} year={year} month={month} />}
 
       <ConfirmDialog
         open={!!removeTarget}

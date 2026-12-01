@@ -19,6 +19,8 @@ from app.modules.payroll.schemas.config_schemas import PayrollConfigUpdate
 from app.modules.payroll.schemas.payroll_schemas import (
     ExtraDayRequestCreate,
     ExtraDayRequestResponse,
+    FreshStartRequest,
+    FreshStartSummary,
     HolidayCreate,
     LedgerResponse,
     LifecycleAction,
@@ -34,6 +36,7 @@ from app.modules.payroll.schemas.payroll_schemas import (
 from app.modules.payroll.services import (
     config_service,
     export_service,
+    fresh_start_service,
     month_service,
     opening_balance_service,
     report_service,
@@ -213,6 +216,40 @@ async def change_lifecycle(
         raise HTTPException(status_code=404, detail="Unknown month action")
     out = await month_service.change_lifecycle(
         session, branch_id=branch_id, year=year, month=month, verb=verb,
+        reason=body.reason, user_id=current_user["user_id"], ip=_ip(request),
+    )
+    await session.commit()
+    return out
+
+
+# ── Fresh start (retire trial months, zero balances) ─────────────────────────
+
+@router.get("/fresh-start/preview", response_model=FreshStartSummary)
+async def preview_fresh_start(
+    year: int = Query(...),
+    month: int = Query(..., ge=1, le=12),
+    branch_id: uuid.UUID = Query(...),
+    current_user: dict = Depends(require_roles(_ADMIN_ROLES)),
+    session: AsyncSession = Depends(get_db),
+):
+    """What starting payroll fresh from this month would change. Writes nothing."""
+    return await fresh_start_service.preview(
+        session, branch_id=branch_id, year=year, month=month,
+    )
+
+
+@router.post("/fresh-start", response_model=FreshStartSummary)
+async def start_fresh(
+    body: FreshStartRequest,
+    request: Request,
+    branch_id: uuid.UUID = Query(...),
+    current_user: dict = Depends(require_roles(_ADMIN_ROLES)),
+    session: AsyncSession = Depends(get_db),
+):
+    """Retire every month before the start month and enter it with a 0 balance
+    for all staff. Soft deletes + append-only ledger rows; audited."""
+    out = await fresh_start_service.start_fresh(
+        session, branch_id=branch_id, year=body.start_year, month=body.start_month,
         reason=body.reason, user_id=current_user["user_id"], ip=_ip(request),
     )
     await session.commit()

@@ -44,6 +44,22 @@ class MonthSettingsUpsert(BaseModel):
     reason: str | None = None
 
 
+class FreshStartRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    start_year: int
+    start_month: int = Field(ge=1, le=12)
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class FreshStartSummary(BaseModel):
+    start_year: int
+    start_month: int
+    months_cleared: list[str]
+    staff_reset: int
+    requests_cancelled: int
+    blocked_by: list[str]
+
+
 class LifecycleAction(BaseModel):
     model_config = {"extra": "forbid"}
     # Reason is mandatory for reopen (§6); optional for close/lock.

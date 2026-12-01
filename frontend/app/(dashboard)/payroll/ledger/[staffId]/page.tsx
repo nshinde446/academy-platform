@@ -27,6 +27,8 @@ const ENTRY_LABEL: Record<string, string> = {
   makeup_credit: "Make-up credit",
   reversal: "Reversal",
   manual_adjustment: "Manual adjustment",
+  opening_balance: "Opening balance",
+  fresh_start: "Fresh start (reset to 0)",
 };
 
 function fmtWhen(iso: string | null): string {

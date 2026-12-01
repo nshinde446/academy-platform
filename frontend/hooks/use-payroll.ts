@@ -277,6 +277,44 @@ export function useMonthLifecycle(branchId: string | undefined) {
   });
 }
 
+// ── fresh start ───────────────────────────────────────────────────────────────
+
+export interface FreshStartSummary {
+  start_year: number;
+  start_month: number;
+  months_cleared: string[];
+  staff_reset: number;
+  requests_cancelled: number;
+  blocked_by: string[];
+}
+
+export function useFreshStartPreview(
+  branchId: string | undefined,
+  year: number,
+  month: number,
+  enabled: boolean,
+) {
+  return useQuery<FreshStartSummary>({
+    queryKey: [...payrollKeys.all, "fresh-start", branchId ?? "", year, month],
+    queryFn: async () =>
+      (await apiClient.get<FreshStartSummary>("/api/v1/payroll/fresh-start/preview", {
+        params: { branch_id: branchId, year, month },
+      })).data,
+    enabled: !!branchId && enabled,
+  });
+}
+
+export function useFreshStart(branchId: string | undefined) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (v: { year: number; month: number; reason: string }) =>
+      (await apiClient.post<FreshStartSummary>("/api/v1/payroll/fresh-start", {
+        start_year: v.year, start_month: v.month, reason: v.reason,
+      }, { params: { branch_id: branchId } })).data,
+    onSuccess: () => qc.invalidateQueries({ queryKey: payrollKeys.all }),
+  });
+}
+
 // ── report + ledger ────────────────────────────────────────────────────────────
 
 export function usePayrollReport(

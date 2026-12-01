@@ -110,6 +110,8 @@ async def _upsert_snapshot(
     row.uncovered_days = comp.uncovered_days
     row.late_fine_total = comp.late_fine_total
     row.lifecycle = lifecycle
+    # A month retired by a fresh start and later re-run reuses its old row.
+    row.is_deleted = False
     row.updated_by = user_id
     await session.flush()
     return row
