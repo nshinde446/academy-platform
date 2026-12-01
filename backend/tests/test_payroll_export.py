@@ -84,7 +84,8 @@ async def test_export_report_xlsx(client, db_session, seed_data):
     # Header row 5, first data row 6 holds the staff code.
     assert ws.cell(row=6, column=1).value == "91000"
     # Net column (7th) is +1.
-    assert ws.cell(row=6, column=7).value == "+1"
+    assert ws.cell(row=6, column=3).value == "1 day extra, banked"  # plain status
+    assert ws.cell(row=6, column=9).value == "+1"                     # banked change
 
 
 async def test_export_requires_role(client, db_session, seed_data):
@@ -132,7 +133,7 @@ async def test_export_ledger_xlsx(client, db_session, seed_data):
     assert r.status_code == 200
     wb = load_workbook(io.BytesIO(r.content))
     ws = wb.active
-    assert ws.cell(row=6, column=2).value == "extra_added"
+    assert ws.cell(row=6, column=2).value == "Extra days banked"
     assert ws.cell(row=6, column=3).value == "+1"
 
 

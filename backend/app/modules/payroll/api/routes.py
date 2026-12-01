@@ -19,9 +19,12 @@ from app.modules.payroll.schemas.config_schemas import PayrollConfigUpdate
 from app.modules.payroll.schemas.payroll_schemas import (
     ExtraDayRequestCreate,
     ExtraDayRequestResponse,
+    FreshStartRequest,
+    FreshStartSummary,
     HolidayCreate,
     LedgerResponse,
     LifecycleAction,
+    MonthChecksResponse,
     MonthSettingsResponse,
     MonthSettingsUpsert,
     OpeningBalanceImportResult,
@@ -30,10 +33,12 @@ from app.modules.payroll.schemas.payroll_schemas import (
     RequestDecision,
     RequestHistoryRow,
     ReportResponse,
+    StaffMonthDetail,
 )
 from app.modules.payroll.services import (
     config_service,
     export_service,
+    fresh_start_service,
     month_service,
     opening_balance_service,
     report_service,
@@ -138,6 +143,22 @@ async def get_month(
     return await month_service.get_month(session, branch_id, year, month)
 
 
+@router.get("/months/{year}/{month}/checks", response_model=MonthChecksResponse)
+async def month_checks(
+    year: int,
+    month: int,
+    branch_id: uuid.UUID = Query(...),
+    current_user: dict = Depends(require_roles(_REPORT_ROLES)),
+    session: AsyncSession = Depends(get_db),
+):
+    """Sanity checks before finalising a month. Errors block closing."""
+    from fastapi import HTTPException
+
+    if not 1 <= month <= 12:
+        raise HTTPException(status_code=422, detail="month must be 1–12")
+    return await month_service.checks(session, branch_id, year, month)
+
+
 @router.put("/months/{year}/{month}", response_model=MonthSettingsResponse)
 async def upsert_month(
     year: int,
@@ -219,6 +240,40 @@ async def change_lifecycle(
     return out
 
 
+# ── Fresh start (retire trial months, zero balances) ─────────────────────────
+
+@router.get("/fresh-start/preview", response_model=FreshStartSummary)
+async def preview_fresh_start(
+    year: int = Query(...),
+    month: int = Query(..., ge=1, le=12),
+    branch_id: uuid.UUID = Query(...),
+    current_user: dict = Depends(require_roles(_ADMIN_ROLES)),
+    session: AsyncSession = Depends(get_db),
+):
+    """What starting payroll fresh from this month would change. Writes nothing."""
+    return await fresh_start_service.preview(
+        session, branch_id=branch_id, year=year, month=month,
+    )
+
+
+@router.post("/fresh-start", response_model=FreshStartSummary)
+async def start_fresh(
+    body: FreshStartRequest,
+    request: Request,
+    branch_id: uuid.UUID = Query(...),
+    current_user: dict = Depends(require_roles(_ADMIN_ROLES)),
+    session: AsyncSession = Depends(get_db),
+):
+    """Retire every month before the start month and enter it with a 0 balance
+    for all staff. Soft deletes + append-only ledger rows; audited."""
+    out = await fresh_start_service.start_fresh(
+        session, branch_id=branch_id, year=body.start_year, month=body.start_month,
+        reason=body.reason, user_id=current_user["user_id"], ip=_ip(request),
+    )
+    await session.commit()
+    return out
+
+
 # ── Monthly report + staff ledger (§7/§4) ────────────────────────────────────
 
 @router.get("/report", response_model=ReportResponse)
@@ -271,6 +326,42 @@ async def staff_ledger(
     return await report_service.staff_ledger(
         session, branch_id=branch_id, staff_id=staff_id
     )
+
+
+@router.get("/staff/{staff_id}/month", response_model=StaffMonthDetail)
+async def staff_month(
+    staff_id: uuid.UUID,
+    year: int = Query(...),
+    month: int = Query(..., ge=1, le=12),
+    branch_id: uuid.UUID = Query(...),
+    current_user: dict = Depends(require_roles(_LEDGER_ROLES)),
+    session: AsyncSession = Depends(get_db),
+):
+    """One staff member's month: status, explanation and day-by-day calendar."""
+    return await report_service.staff_month_detail(
+        session, branch_id=branch_id, staff_id=staff_id, year=year, month=month,
+    )
+
+
+@router.get("/staff/{staff_id}/payslip")
+async def staff_payslip(
+    staff_id: uuid.UUID,
+    request: Request,
+    year: int = Query(...),
+    month: int = Query(..., ge=1, le=12),
+    branch_id: uuid.UUID = Query(...),
+    current_user: dict = Depends(require_roles(_LEDGER_ROLES)),
+    session: AsyncSession = Depends(get_db),
+):
+    """Payslip-style monthly attendance statement (PDF) for one staff member."""
+    name, data, media = await export_service.payslip(
+        session, branch_id=branch_id, staff_id=staff_id, year=year, month=month,
+    )
+    await _log_export(
+        session, current_user, request, "Payroll Payslip",
+        {"staff_id": str(staff_id), "period": f"{year}-{month:02d}"},
+    )
+    return _download(name, data, media)
 
 
 @router.get("/staff/{staff_id}/ledger/export")

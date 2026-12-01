@@ -25,6 +25,8 @@ class PayrollConfigUpdate(BaseModel):
     allow_manager_approver: bool | None = None
     prorate_on_join_leave: bool | None = None
     prorate_rounding: float | None = Field(default=None, ge=0)
+    payroll_start_month: str | None = Field(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+    weekly_off_days: list[int] | None = None
 
     def changes(self) -> dict[str, object]:
         """Only the fields the caller actually set."""

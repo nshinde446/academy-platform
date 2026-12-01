@@ -17,7 +17,12 @@ from app.modules.payroll.models.payroll_models import (
     PayrollMonthSettings,
     PayrollStaffMonth,
 )
-from app.modules.payroll.services import ledger_service, payroll_service
+from app.modules.payroll.services import (
+    config_service,
+    explain_service,
+    ledger_service,
+    payroll_service,
+)
 from app.modules.staff.models.staff_models import Department, Staff
 
 
@@ -70,6 +75,10 @@ async def monthly_report(
         )
     )).scalar_one_or_none()
     lifecycle = settings.lifecycle if settings else "NOT_SET"
+    start = await config_service.start_month(session)
+    # A month before go-live is a practice run: preview only, never closed.
+    practice = start is not None and (year, month) < start
+    start_label = explain_service.month_label(*start) if start else None
 
     staff, depts = await _staff_and_depts(
         session, branch_id, department_id=department_id, staff_id=staff_id
@@ -99,6 +108,8 @@ async def monthly_report(
                     "uncovered_days": float(sn.uncovered_days),
                     "deferred_days": float(sn.deferred_days),
                     "late_fine_total": float(sn.late_fine_total),
+                    "makeup_days": float(sn.makeup_days),
+                    "effective_required": float(sn.effective_required),
                 }
     else:
         for comp in await payroll_service.preview_month(
@@ -116,6 +127,8 @@ async def monthly_report(
                     "uncovered_days": comp.uncovered_days,
                     "deferred_days": 0.0,
                     "late_fine_total": comp.late_fine_total,
+                    "makeup_days": comp.makeup_days,
+                    "effective_required": comp.effective_required,
                 }
 
     rows: list[dict] = []
@@ -139,7 +152,13 @@ async def monthly_report(
             "uncovered_days": d.get("uncovered_days", 0.0),
             "deferred_days": d.get("deferred_days", 0.0),
             "late_fine_total": d.get("late_fine_total", 0.0),
+            "makeup_days": d.get("makeup_days", 0.0),
+            "effective_required": d.get(
+                "effective_required",
+                float(settings.required_days) if settings else 0.0,
+            ),
         })
+        explain_service.annotate(rows[-1], year, month)
 
     totals = {
         "staff_count": len(rows),
@@ -147,7 +166,14 @@ async def monthly_report(
         "uncovered_days": round(sum(r["uncovered_days"] for r in rows), 1),
         "late_fine_total": round(sum(r["late_fine_total"] for r in rows), 2),
     }
-    return {"year": year, "month": month, "lifecycle": lifecycle, "rows": rows, "totals": totals}
+    totals["needs_attention"] = sum(
+        1 for r in rows if r["status_tone"] in ("warn", "danger")
+    )
+    return {
+        "year": year, "month": month, "lifecycle": lifecycle,
+        "practice": practice, "payroll_start": start_label,
+        "rows": rows, "totals": totals,
+    }
 
 
 async def staff_ledger(
@@ -175,10 +201,12 @@ async def staff_ledger(
         "emp_code": staff.emp_code,
         "name": _staff_name(staff),
         "current_balance": await ledger_service.current_balance(session, staff_id),
+        "months": await staff_history(session, branch_id=branch_id, staff_id=staff_id),
         "rows": [
             {
                 "year": e.year, "month": e.month, "seq": e.seq,
                 "entry_type": e.entry_type, "days": float(e.days),
+                "description": _entry_text(e),
                 "running_balance": float(e.running_balance), "note": e.note,
                 "created_by": names.get(e.created_by),
                 "created_at": e.created_at,
@@ -186,6 +214,30 @@ async def staff_ledger(
             for e in entries
         ],
     }
+
+
+_ENTRY_TEXT = {
+    "extra_added": "Extra days banked",
+    "compensation_used": "Short days taken from the bank",
+    "cap_trim": "Extra days over the limit (not banked)",
+    "makeup_credit": "Make-up days credited",
+    "reversal": "Correction (month recalculated)",
+    "manual_adjustment": "Manual adjustment",
+    "opening_balance": "Starting banked days entered",
+    "fresh_start": "Reset to 0 at payroll go-live",
+}
+
+
+def _entry_text(e: CarryForwardLedger) -> str:
+    """Plain-English line for a ledger entry, e.g. "Nov 2026: Short days taken
+    from the bank (-25 days), banked days now -25"."""
+    what = _ENTRY_TEXT.get(e.entry_type, e.entry_type.replace("_", " ").capitalize())
+    d = float(e.days)
+    sign = "+" if d > 0 else "−" if d < 0 else ""
+    return (
+        f"{what} ({sign}{explain_service.days(d)}), "
+        f"banked days now {explain_service.n(float(e.running_balance))}"
+    )
 
 
 async def _user_names(
@@ -201,3 +253,127 @@ async def _user_names(
             select(User.id, User.first_name, User.last_name).where(User.id.in_(user_ids))
         )).all()
     }
+
+
+# ── per-staff view (month detail + 12-month history) ─────────────────────────
+
+async def staff_month_detail(
+    session: AsyncSession,
+    *,
+    branch_id: uuid.UUID,
+    staff_id: uuid.UUID,
+    year: int,
+    month: int,
+) -> dict:
+    """One staff member's month: the report row (with status + explanation) plus
+    a day-by-day calendar. Feeds the staff page and the payslip, so both match
+    the report exactly."""
+    import calendar as _cal
+    from datetime import date as _date
+
+    from fastapi import HTTPException
+
+    from app.modules.attendance.models.attendance_models import StaffDailyAttendance
+    from app.modules.payroll.models.payroll_models import PayrollMonthHoliday
+
+    rep = await monthly_report(
+        session, branch_id=branch_id, year=year, month=month, staff_id=staff_id
+    )
+    if not rep["rows"]:
+        raise HTTPException(status_code=404, detail="Staff not found in this branch")
+    row = rep["rows"][0]
+
+    total = _cal.monthrange(year, month)[1]
+    lo, hi = _date(year, month, 1), _date(year, month, total)
+    daily = {
+        d.attendance_date: d.day_status
+        for d in (await session.execute(
+            select(StaffDailyAttendance).where(
+                StaffDailyAttendance.staff_id == staff_id,
+                StaffDailyAttendance.branch_id == branch_id,
+                StaffDailyAttendance.attendance_date >= lo,
+                StaffDailyAttendance.attendance_date <= hi,
+                StaffDailyAttendance.is_deleted == False,  # noqa: E712
+            )
+        )).scalars().all()
+    }
+    holidays = {
+        h.holiday_date: h.title
+        for h in (await session.execute(
+            select(PayrollMonthHoliday).where(
+                PayrollMonthHoliday.branch_id == branch_id,
+                PayrollMonthHoliday.year == year,
+                PayrollMonthHoliday.month == month,
+                PayrollMonthHoliday.is_deleted == False,  # noqa: E712
+            )
+        )).scalars().all()
+    }
+    offs = await config_service.weekly_off_days(session)
+    days = []
+    for d in range(1, total + 1):
+        day = _date(year, month, d)
+        st = daily.get(day)
+        if st in ("PRESENT", "LATE"):
+            kind = "present" if st == "PRESENT" else "late"
+        elif st == "HALF_DAY":
+            kind = "half"
+        elif day in holidays:
+            kind = "holiday"
+        elif day.weekday() in offs:
+            kind = "weekly_off"
+        elif st:
+            kind = "absent"
+        else:
+            kind = "none"
+        days.append({"date": day, "kind": kind, "note": holidays.get(day)})
+    return {
+        "year": year, "month": month, "lifecycle": rep["lifecycle"],
+        "practice": rep["practice"], "row": row, "days": days,
+    }
+
+
+async def staff_history(
+    session: AsyncSession, *, branch_id: uuid.UUID, staff_id: uuid.UUID, limit: int = 12
+) -> list[dict]:
+    """The staff member's finalised months (newest last), each with its status
+    and a one-line plain summary, for the balance chart and history list."""
+    snaps = (await session.execute(
+        select(PayrollStaffMonth).where(
+            PayrollStaffMonth.branch_id == branch_id,
+            PayrollStaffMonth.staff_id == staff_id,
+            PayrollStaffMonth.is_deleted == False,  # noqa: E712
+        ).order_by(PayrollStaffMonth.year.desc(), PayrollStaffMonth.month.desc())
+        .limit(limit)
+    )).scalars().all()
+    out = []
+    for sn in reversed(snaps):
+        row = {
+            "required_days": float(sn.required_days),
+            "effective_required": float(sn.effective_required),
+            "makeup_days": float(sn.makeup_days),
+            "present_days": float(sn.present_days),
+            "half_days": sn.half_days,
+            "paid_leave_days": float(sn.paid_leave_days),
+            "net_days": float(sn.net_days),
+            "balance_in": float(sn.balance_in),
+            "balance_out": float(sn.balance_out),
+            "uncovered_days": float(sn.uncovered_days),
+            "deferred_days": float(sn.deferred_days),
+            "late_fine_total": float(sn.late_fine_total),
+        }
+        code, label = explain_service.status(row)
+        out.append({
+            "year": sn.year, "month": sn.month,
+            "label": explain_service.month_label(sn.year, sn.month),
+            "status_code": code, "status_label": label,
+            "status_tone": explain_service.TONE[code],
+            "present_days": row["present_days"],
+            "required_days": row["effective_required"] or row["required_days"],
+            "balance_out": row["balance_out"],
+            "summary": (
+                f"Worked {explain_service.n(row['present_days'] + row['paid_leave_days'])}"
+                f" of {explain_service.n(row['effective_required'] or row['required_days'])}"
+                f" days: {label}. Banked days now {explain_service.n(row['balance_out'])}."
+            ),
+        })
+    return out

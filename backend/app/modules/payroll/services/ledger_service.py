@@ -178,6 +178,30 @@ async def append_opening_balance(
     )
 
 
+async def append_fresh_start(
+    session: AsyncSession,
+    *,
+    staff_id: uuid.UUID,
+    branch_id: uuid.UUID,
+    year: int,
+    month: int,
+    from_balance: float,
+    note: str,
+    user_id: uuid.UUID | None,
+) -> CarryForwardLedger | None:
+    """Zero a staff member's carried balance as of the end of (year, month), the
+    month before payroll's fresh start. Append-only: one ``fresh_start`` row that
+    moves ``from_balance`` to 0, so the old history stays on the ledger.
+    Returns None when the balance is already 0."""
+    if from_balance == 0:
+        return None
+    return await _append(
+        session, staff_id=staff_id, branch_id=branch_id, year=year, month=month,
+        entry_type="fresh_start", days=-from_balance, running_balance=0.0,
+        note=note, user_id=user_id,
+    )
+
+
 async def reverse_to(
     session: AsyncSession,
     *,

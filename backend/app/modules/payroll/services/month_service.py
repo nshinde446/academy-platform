@@ -9,8 +9,9 @@ month and every later one (§12).
 
 from __future__ import annotations
 
+import calendar
 import uuid
-from datetime import date
+from datetime import date, datetime, timezone
 
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -18,10 +19,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.audit.services import audit_service
 from app.modules.payroll.models.payroll_models import (
+    ExtraDayRequest,
     PayrollMonthHoliday,
     PayrollMonthSettings,
 )
-from app.modules.payroll.services import payroll_service, request_service
+from app.modules.payroll.services import (
+    config_service,
+    explain_service,
+    payroll_service,
+    request_service,
+)
+from app.modules.staff.models.staff_models import Staff
 
 
 async def _recompute_and_expire(
@@ -77,17 +85,46 @@ async def _holidays(
     )).scalars().all())
 
 
+_WEEKDAY = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+
+def calendar_days(
+    year: int, month: int, weekly_offs: set[int], holiday_dates: list[date]
+) -> dict:
+    """Suggested required days = days in month - weekly offs - holidays that fall
+    on a working day. Returned with its parts so the UI can show the sum."""
+    total = calendar.monthrange(year, month)[1]
+    offs = sum(
+        1 for d in range(1, total + 1) if date(year, month, d).weekday() in weekly_offs
+    )
+    hol = len({h for h in holiday_dates if h.weekday() not in weekly_offs})
+    return {
+        "days_in_month": total,
+        "weekly_offs": offs,
+        "weekly_off_names": [_WEEKDAY[d] for d in sorted(weekly_offs)],
+        "holidays": hol,
+        "suggested_required": float(max(0, total - offs - hol)),
+    }
+
+
 async def get_month(
     session: AsyncSession, branch_id: uuid.UUID, year: int, month: int
 ) -> dict:
     s = await _get(session, branch_id, year, month)
     holidays = await _holidays(session, branch_id, year, month)
+    start = await config_service.start_month(session)
     return {
         "year": year,
         "month": month,
         "required_days": float(s.required_days) if s else 0.0,
         "lifecycle": s.lifecycle if s else "NOT_SET",
         "notes": s.notes if s else None,
+        "calendar": calendar_days(
+            year, month, await config_service.weekly_off_days(session),
+            [h.holiday_date for h in holidays],
+        ),
+        "practice": start is not None and (year, month) < start,
+        "payroll_start": explain_service.month_label(*start) if start else None,
         "holidays": [
             {
                 "id": str(h.id), "holiday_date": h.holiday_date, "title": h.title,
@@ -252,6 +289,139 @@ async def remove_holiday(
     return await get_month(session, branch_id, h.year, h.month)
 
 
+# ── pre-close checks ──────────────────────────────────────────────────────────
+
+# A staff member below this share of the required days is flagged as "is the
+# attendance synced?" before closing.
+_LOW_ATTENDANCE_SHARE = 0.25
+
+
+async def _staff_names(session: AsyncSession, branch_id: uuid.UUID) -> dict:
+    return {
+        s.id: " ".join(p for p in (s.first_name, s.last_name) if p)
+        for s in (await session.execute(
+            select(Staff).where(
+                Staff.branch_id == branch_id, Staff.is_deleted == False,  # noqa: E712
+            )
+        )).scalars().all()
+    }
+
+
+async def checks(
+    session: AsyncSession,
+    branch_id: uuid.UUID,
+    year: int,
+    month: int,
+    *,
+    today: date | None = None,
+) -> dict:
+    """Sanity checks shown before a month is finalised. ``error`` items block
+    closing; ``warning`` items need a conscious confirm."""
+    items: list[dict] = []
+
+    def add(level: str, code: str, message: str) -> None:
+        items.append({"level": level, "code": code, "message": message})
+
+    s = await _get(session, branch_id, year, month)
+    start = await config_service.start_month(session)
+    today = today or datetime.now(timezone.utc).date()
+    total = calendar.monthrange(year, month)[1]
+    label = explain_service.month_label(year, month)
+
+    low: list[str] = []
+    pending = 0
+    if s is None:
+        add("error", "not_set_up", f"{label} is not set up yet. Set the required days first.")
+    else:
+        if start is not None and (year, month) < start:
+            add("error", "practice", (
+                f"{label} is before payroll go-live "
+                f"({explain_service.month_label(*start)}). Practice months can be "
+                "previewed but not finalised."
+            ))
+        req = float(s.required_days)
+        cal = calendar_days(
+            year, month, await config_service.weekly_off_days(session),
+            [h.holiday_date for h in await _holidays(session, branch_id, year, month)],
+        )
+        if req > total:
+            add("error", "required_too_high",
+                f"Required days ({explain_service.n(req)}) is more than the "
+                f"{total} days in {label}.")
+        elif req > cal["suggested_required"]:
+            add("warning", "required_above_calendar",
+                f"Required days ({explain_service.n(req)}) is above the "
+                f"{explain_service.n(cal['suggested_required'])} working days in "
+                f"{label} after weekly offs and holidays.")
+        if req == 0:
+            add("warning", "required_zero", "Required days is 0, so everyone will show as extra.")
+        if today < date(year, month, total):
+            add("warning", "month_not_over",
+                f"{label} is not over yet. Attendance after today will not be counted.")
+
+        comps = await payroll_service.preview_month(
+            session, branch_id=branch_id, year=year, month=month
+        )
+        names = await _staff_names(session, branch_id)
+        if comps and all(c.present_days == 0 for c in comps):
+            add("error", "no_attendance",
+                "No attendance at all is recorded for this month. Check the "
+                "biometric sync before finalising.")
+        elif req > 0:
+            low = [
+                names.get(c.staff_id, "?") for c in comps
+                if c.present_days + c.paid_leave_days < req * _LOW_ATTENDANCE_SHARE
+            ]
+            if low:
+                shown = ", ".join(low[:5]) + (f" and {len(low) - 5} more" if len(low) > 5 else "")
+                add("warning", "low_attendance",
+                    f"{len(low)} staff worked under a quarter of the required days "
+                    f"({shown}). Is their attendance synced?")
+
+        pending = len((await session.execute(
+            select(ExtraDayRequest.id).where(
+                ExtraDayRequest.branch_id == branch_id,
+                ExtraDayRequest.is_deleted == False,  # noqa: E712
+                ExtraDayRequest.request_status == "PENDING",
+                ExtraDayRequest.source_year == year,
+                ExtraDayRequest.source_month == month,
+            )
+        )).all())
+        if pending:
+            add("warning", "pending_requests",
+                f"{pending} extra-day request{'s are' if pending != 1 else ' is'} "
+                "still waiting for a decision.")
+
+        earlier_open = [
+            explain_service.month_label(r.year, r.month)
+            for r in sorted(
+                (await session.execute(
+                    select(PayrollMonthSettings).where(
+                        PayrollMonthSettings.branch_id == branch_id,
+                        PayrollMonthSettings.is_deleted == False,  # noqa: E712
+                        PayrollMonthSettings.lifecycle == "OPEN",
+                    )
+                )).scalars().all(),
+                key=lambda r: (r.year, r.month),
+            )
+            if (r.year, r.month) < (year, month)
+            and not (start is not None and (r.year, r.month) < start)
+        ]
+        if earlier_open:
+            add("warning", "earlier_open",
+                f"{', '.join(earlier_open)} is still open, so the banked "
+                "days carried into this month may still change.")
+
+    return {
+        "year": year,
+        "month": month,
+        "can_close": not any(i["level"] == "error" for i in items),
+        "items": items,
+        "low_attendance": len(low),
+        "pending_requests": pending,
+    }
+
+
 # Allowed lifecycle transitions (§6).
 _TRANSITIONS = {
     ("OPEN", "close"): "CLOSED",
@@ -286,6 +456,10 @@ async def change_lifecycle(
 
     old_status = s.lifecycle
     if verb == "close":
+        result = await checks(session, branch_id, year, month)
+        if not result["can_close"]:
+            first = next(i for i in result["items"] if i["level"] == "error")
+            raise HTTPException(status_code=422, detail=first["message"])
         # close_month writes the ledger + snapshots and sets CLOSED.
         await payroll_service.close_month(
             session, branch_id=branch_id, year=year, month=month, user_id=user_id

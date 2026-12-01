@@ -37,6 +37,13 @@ DEFAULTS: dict[str, object] = {
     # Staff joining / leaving mid-month: prorate required days, rounded to 0.5.
     "prorate_on_join_leave": True,
     "prorate_rounding": 0.5,
+    # Go-live month as "YYYY-MM". Months before it are practice runs: they can
+    # be set up and previewed but never closed, so they never feed the balance.
+    # Set by "Start fresh"; None = no go-live set (every month behaves normally).
+    "payroll_start_month": None,
+    # Weekly off days (Python weekday: Mon=0 … Sun=6), used to suggest the
+    # required days for a month.
+    "weekly_off_days": [6],
 }
 
 
@@ -52,6 +59,25 @@ async def get_config(session: AsyncSession) -> dict[str, object]:
 async def get_value(session: AsyncSession, key: str) -> object:
     cfg = await get_config(session)
     return cfg.get(key, DEFAULTS.get(key))
+
+
+async def start_month(session: AsyncSession) -> tuple[int, int] | None:
+    """The go-live (year, month), or None when not set / unparsable."""
+    raw = await get_value(session, "payroll_start_month")
+    try:
+        y, m = str(raw).split("-")
+        ym = (int(y), int(m))
+    except (TypeError, ValueError):
+        return None
+    return ym if 1 <= ym[1] <= 12 else None
+
+
+async def weekly_off_days(session: AsyncSession) -> set[int]:
+    raw = await get_value(session, "weekly_off_days")
+    try:
+        return {int(d) for d in raw if 0 <= int(d) <= 6}  # type: ignore[union-attr]
+    except (TypeError, ValueError):
+        return {6}
 
 
 async def is_enabled(session: AsyncSession) -> bool:

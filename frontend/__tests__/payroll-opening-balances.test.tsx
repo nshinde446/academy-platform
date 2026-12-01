@@ -16,6 +16,7 @@ vi.mock("@/hooks/use-payroll", () => ({
   useOpeningBalances: (...a: unknown[]) => openingMock(...a),
   useSetOpeningBalances: () => ({ mutateAsync: saveMutate, isPending: false }),
   useImportOpeningBalances: () => ({ mutateAsync: importMutate, isPending: false }),
+  usePayrollConfig: () => ({ data: { payroll_start_month: null } }),
 }));
 
 vi.mock("@/components/ui/toast", () => ({

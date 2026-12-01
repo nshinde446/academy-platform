@@ -27,6 +27,14 @@ class HolidayCreate(BaseModel):
     credit_days: float = Field(default=1.0, ge=0, le=1)
 
 
+class MonthCalendar(BaseModel):
+    days_in_month: int
+    weekly_offs: int
+    weekly_off_names: list[str]
+    holidays: int
+    suggested_required: float
+
+
 class MonthSettingsResponse(BaseModel):
     year: int
     month: int
@@ -34,6 +42,26 @@ class MonthSettingsResponse(BaseModel):
     lifecycle: str
     notes: str | None = None
     holidays: list[HolidayResponse] = []
+    # Suggested required days (days − weekly offs − holidays), with its parts.
+    calendar: MonthCalendar | None = None
+    # True for a month before the go-live month: preview only, never closed.
+    practice: bool = False
+    payroll_start: str | None = None
+
+
+class MonthCheckItem(BaseModel):
+    level: str  # error | warning
+    code: str
+    message: str
+
+
+class MonthChecksResponse(BaseModel):
+    year: int
+    month: int
+    can_close: bool
+    items: list[MonthCheckItem]
+    low_attendance: int
+    pending_requests: int
 
 
 class MonthSettingsUpsert(BaseModel):
@@ -42,6 +70,22 @@ class MonthSettingsUpsert(BaseModel):
     notes: str | None = None
     # Required when editing a month that is already CLOSED/LOCKED (§1/§12).
     reason: str | None = None
+
+
+class FreshStartRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    start_year: int
+    start_month: int = Field(ge=1, le=12)
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class FreshStartSummary(BaseModel):
+    start_year: int
+    start_month: int
+    months_cleared: list[str]
+    staff_reset: int
+    requests_cancelled: int
+    blocked_by: list[str]
 
 
 class LifecycleAction(BaseModel):
@@ -71,6 +115,13 @@ class ReportRow(BaseModel):
     uncovered_days: float
     deferred_days: float
     late_fine_total: float
+    makeup_days: float = 0.0
+    effective_required: float = 0.0
+    # Plain-language status + the arithmetic behind the row (explain_service).
+    status_code: str = ""
+    status_label: str = ""
+    status_tone: str = "muted"  # good | warn | danger | muted
+    explanation: list[str] = []
 
 
 class ReportTotals(BaseModel):
@@ -78,14 +129,46 @@ class ReportTotals(BaseModel):
     present_days: float
     uncovered_days: float
     late_fine_total: float
+    needs_attention: int = 0
 
 
 class ReportResponse(BaseModel):
     year: int
     month: int
     lifecycle: str  # OPEN (preview) | CLOSED | LOCKED | NOT_SET
+    practice: bool = False
+    payroll_start: str | None = None
     rows: list[ReportRow]
     totals: ReportTotals
+
+
+class CalendarDay(BaseModel):
+    date: date
+    # present | late | half | holiday | weekly_off | absent | none
+    kind: str
+    note: str | None = None
+
+
+class StaffMonthDetail(BaseModel):
+    year: int
+    month: int
+    lifecycle: str
+    practice: bool
+    row: ReportRow
+    days: list[CalendarDay]
+
+
+class StaffMonthHistory(BaseModel):
+    year: int
+    month: int
+    label: str
+    status_code: str
+    status_label: str
+    status_tone: str
+    present_days: float
+    required_days: float
+    balance_out: float
+    summary: str
 
 
 # ── opening balances (client Point 1) ────────────────────────────────────────
@@ -143,6 +226,7 @@ class LedgerRow(BaseModel):
     note: str | None = None
     created_by: str | None = None
     created_at: datetime | None = None
+    description: str = ""
 
 
 class LedgerResponse(BaseModel):
@@ -150,6 +234,7 @@ class LedgerResponse(BaseModel):
     emp_code: str
     name: str
     current_balance: float
+    months: list[StaffMonthHistory] = []
     rows: list[LedgerRow]
 
 

@@ -15,20 +15,15 @@ import { apiErrorMessage } from "@/lib/api-error";
 import {
   useAddHoliday,
   useMonth,
+  useMonthChecks,
   useMonthLifecycle,
   useRemoveHoliday,
   useUpsertMonth,
   type Holiday,
 } from "@/hooks/use-payroll";
-
-const MONTHS = [
-  "January", "February", "March", "April", "May", "June",
-  "July", "August", "September", "October", "November", "December",
-];
-
-const LIFECYCLE_TONE: Record<string, "default" | "secondary" | "outline"> = {
-  OPEN: "secondary", CLOSED: "default", LOCKED: "outline", NOT_SET: "outline",
-};
+import { FreshStartCard } from "./_components/fresh-start-card";
+import { FinaliseDialog, MonthChecklist, buildSteps } from "./_components/month-checklist";
+import { LIFECYCLE_LABEL, LIFECYCLE_VARIANT, MONTHS, num } from "../_components/payroll-ui";
 
 function pad(n: number): string {
   return String(n).padStart(2, "0");
@@ -54,11 +49,19 @@ export default function PayrollSetupPage() {
   const lifecycle = useMonthLifecycle(branchId);
   const addHoliday = useAddHoliday(branchId);
   const removeHoliday = useRemoveHoliday(branchId);
+  const checksQuery = useMonthChecks(branchId, year, month, !notSet);
+  const steps = buildSteps(data, checksQuery.data);
+  const [finaliseOpen, setFinaliseOpen] = useState(false);
+  const cal = data?.calendar;
+  const monthLabel = `${MONTHS[month - 1]} ${year}`;
 
   // Draft overlays over server data — editable without a sync effect. Cleared
   // when the selected month changes or after a successful save.
   const [draft, setDraft] = useState<{ required: string; notes: string } | null>(null);
-  const baseRequired = notSet ? "26" : String(data!.required_days);
+  // A new month starts from the calendar suggestion, not a fixed 26.
+  const baseRequired = notSet
+    ? String(data?.calendar?.suggested_required ?? 26)
+    : String(data!.required_days);
   const baseNotes = data?.notes ?? "";
   const required = draft?.required ?? baseRequired;
   const notes = draft?.notes ?? baseNotes;
@@ -101,7 +104,9 @@ export default function PayrollSetupPage() {
   async function doLifecycle(verb: "close" | "lock" | "reopen", reason: string | null) {
     try {
       await lifecycle.mutateAsync({ year, month, verb, reason });
-      toast.success(`Month ${verb === "reopen" ? "reopened" : verb + "d"}`);
+      toast.success(
+        verb === "close" ? "Month finalised" : verb === "lock" ? "Marked as paid and locked" : "Month reopened",
+      );
     } catch (e) {
       toast.error(`Could not ${verb}`, apiErrorMessage(e, "Please try again."));
     }
@@ -127,7 +132,7 @@ export default function PayrollSetupPage() {
     <div className="flex flex-col gap-5">
       <PageHeader
         title="Payroll Month Setup"
-        description="Set the required working days for the month and declare paid holidays or leaves. Close a month to finalise its figures, lock it when payroll is done, or reopen it (with a reason) to make a correction."
+        description="Work through the month step by step: set the required days and holidays, review attendance, decide extra-day requests, finalise, then mark it paid. Reopen (with a reason) to correct a finalised month."
         actions={
           <Button variant="outline" render={<Link href="/payroll" />}>
             View Report
@@ -150,17 +155,29 @@ export default function PayrollSetupPage() {
             {years.map((y) => <option key={y} value={y}>{y}</option>)}
           </select>
           {data && (
-            <Badge variant={LIFECYCLE_TONE[data.lifecycle] ?? "outline"}>
-              {data.lifecycle === "NOT_SET" ? "Not set up" : data.lifecycle}
+            <Badge variant={LIFECYCLE_VARIANT[data.lifecycle] ?? "outline"}>
+              {LIFECYCLE_LABEL[data.lifecycle] ?? data.lifecycle}
             </Badge>
           )}
+          {data?.practice && <Badge variant="warning">Practice month</Badge>}
         </div>
       </PageHeader>
+
+      {data?.payroll_start && (
+        <p className="text-xs text-muted-foreground">
+          Payroll went live in <span className="font-medium text-foreground">{data.payroll_start}</span>.
+          {data.practice
+            ? " This month is before go-live: you can set it up and preview it as practice, but it can't be finalised."
+            : ""}
+        </p>
+      )}
+
+      <MonthChecklist steps={steps} />
 
       {!canEdit && (
         <p className="rounded-md border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
           You can view the setup. Only a Super Admin can change required days,
-          holidays or the month status.
+          holidays or finalise the month.
         </p>
       )}
 
@@ -197,21 +214,39 @@ export default function PayrollSetupPage() {
             </Button>
           )}
         </div>
-        <p className="text-xs text-muted-foreground">
-          A 30-day month usually means ~26 required days (about 4 weekly offs).
-        </p>
+        {cal && (
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <span>
+              Suggested: <span className="font-semibold text-foreground">{num(cal.suggested_required)}</span>
+              {" "}= {cal.days_in_month} days − {cal.weekly_offs} {cal.weekly_off_names.join("/") || "weekly off"}
+              {cal.weekly_offs === 1 ? "" : "s"} − {cal.holidays} holiday{cal.holidays === 1 ? "" : "s"}
+            </span>
+            {canEdit && !locked && Number(required) !== cal.suggested_required && (
+              <Button size="xs" variant="outline" onClick={() => edit({ required: String(cal.suggested_required) })}>
+                Use {num(cal.suggested_required)}
+              </Button>
+            )}
+          </div>
+        )}
 
         {/* Lifecycle actions */}
         {canEdit && data && data.lifecycle !== "NOT_SET" && (
           <div className="flex flex-wrap gap-2 border-t pt-3">
             {data.lifecycle === "OPEN" && (
-              <Button variant="outline" onClick={() => doLifecycle("close", null)} disabled={lifecycle.isPending}>
-                Close month
+              <Button
+                onClick={() => {
+                  checksQuery.refetch();
+                  setFinaliseOpen(true);
+                }}
+                disabled={lifecycle.isPending || data.practice}
+                title={data.practice ? "Practice months can't be finalised" : undefined}
+              >
+                Finalise month…
               </Button>
             )}
             {data.lifecycle === "CLOSED" && (
               <Button variant="outline" onClick={() => doLifecycle("lock", null)} disabled={lifecycle.isPending}>
-                Lock
+                Mark as paid (lock)
               </Button>
             )}
             {closed && (
@@ -280,6 +315,21 @@ export default function PayrollSetupPage() {
         )}
       </section>
 
+      {canEdit && <FreshStartCard branchId={branchId} year={year} month={month} />}
+
+      <FinaliseDialog
+        open={finaliseOpen}
+        onOpenChange={setFinaliseOpen}
+        monthLabel={monthLabel}
+        checks={checksQuery.data}
+        loading={checksQuery.isFetching}
+        busy={lifecycle.isPending}
+        onConfirm={async () => {
+          await doLifecycle("close", null);
+          setFinaliseOpen(false);
+        }}
+      />
+
       <ConfirmDialog
         open={!!removeTarget}
         onOpenChange={(o) => !o && setRemoveTarget(null)}
@@ -303,11 +353,11 @@ export default function PayrollSetupPage() {
       <PromptDialog
         open={reasonFor !== null}
         onOpenChange={(o) => !o && setReasonFor(null)}
-        title={reasonFor === "reopen" ? "Reopen month" : "Change a closed month"}
+        title={reasonFor === "reopen" ? "Reopen month" : "Change a finalised month"}
         description={
           reasonFor === "reopen"
-            ? "Reopening recomputes later months. Enter a reason (recorded in the audit log)."
-            : "This month is closed. Enter a reason for the change (audited; the month is recomputed)."
+            ? "Reopening makes the month a draft again and recalculates later months. Enter a reason (recorded in the audit log)."
+            : "This month is finalised. Enter a reason for the change (audited; the month is recalculated)."
         }
         label="Reason"
         required
