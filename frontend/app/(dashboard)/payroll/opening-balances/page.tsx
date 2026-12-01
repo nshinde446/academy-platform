@@ -15,6 +15,7 @@ import { apiErrorMessage } from "@/lib/api-error";
 import {
   useImportOpeningBalances,
   useOpeningBalances,
+  usePayrollConfig,
   useSetOpeningBalances,
 } from "@/hooks/use-payroll";
 
@@ -29,8 +30,13 @@ export default function OpeningBalancesPage() {
   const canEdit = hasRole("super_admin") || hasRole("payroll_admin");
   const toast = useToast();
   const now = new Date();
-  const [year, setYear] = useState(now.getFullYear());
-  const [month, setMonth] = useState(now.getMonth() + 1);
+  // Default to the go-live month: that's the month starting balances belong to.
+  const goLive = usePayrollConfig().data?.payroll_start_month ?? null;
+  const [picked, setPicked] = useState<{ year: number; month: number } | null>(null);
+  const year = picked?.year ?? (goLive ? Number(goLive.slice(0, 4)) : now.getFullYear());
+  const month = picked?.month ?? (goLive ? Number(goLive.slice(5, 7)) : now.getMonth() + 1);
+  const setYear = (y: number) => setPicked({ year: y, month });
+  const setMonth = (m: number) => setPicked({ year, month: m });
 
   const query = useOpeningBalances(branchId, year, month);
   const save = useSetOpeningBalances(branchId);
@@ -98,8 +104,8 @@ export default function OpeningBalancesPage() {
   return (
     <div className="flex flex-col gap-4">
       <PageHeader
-        title="Opening Balances"
-        description="Enter each staff member's existing Extra Days balance (from before this system started), as of the start of the chosen first month. Carries forward from there. Enter by hand or import from Excel (columns: emp_code, opening_balance)."
+        title="Starting Banked Days"
+        description="Enter each staff member's banked days from before payroll started, as of the start of the go-live month. They carry forward from there. Enter by hand or import from Excel (columns: emp_code, opening_balance)."
         actions={
           canEdit && (
             <>

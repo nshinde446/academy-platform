@@ -118,6 +118,40 @@ export default function PayrollSettingsPage() {
           </select>
         </Row>
 
+        <Row
+          label="Payroll go-live month"
+          hint="Set by 'Start fresh' on Month Setup. Months before it are practice runs: previewed, never finalised."
+        >
+          <span className="text-sm font-medium">{form.payroll_start_month ?? "Not set"}</span>
+        </Row>
+
+        <Row label="Weekly off days" hint="Used to suggest each month's required days.">
+          <div className="flex flex-wrap gap-1" role="group" aria-label="Weekly off days">
+            {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d, i) => {
+              const on = (form.weekly_off_days ?? [6]).includes(i);
+              return (
+                <Button
+                  key={d}
+                  size="xs"
+                  variant={on ? "default" : "outline"}
+                  aria-pressed={on}
+                  disabled={!canEdit}
+                  onClick={() =>
+                    set(
+                      "weekly_off_days",
+                      on
+                        ? (form.weekly_off_days ?? [6]).filter((x) => x !== i)
+                        : [...(form.weekly_off_days ?? [6]), i].sort(),
+                    )
+                  }
+                >
+                  {d}
+                </Button>
+              );
+            })}
+          </div>
+        </Row>
+
         <Row label="Allow half days" hint="Fractions in 0.5 steps, or whole days only.">
           <Switch checked={form.allow_half_day} onCheckedChange={(v) => set("allow_half_day", v)} disabled={!canEdit} />
         </Row>

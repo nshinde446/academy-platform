@@ -37,7 +37,7 @@ from app.modules.payroll.models.payroll_models import (
     PayrollMonthSettings,
     PayrollStaffMonth,
 )
-from app.modules.payroll.services import ledger_service
+from app.modules.payroll.services import config_service, ledger_service
 from app.modules.staff.models.staff_models import Staff
 
 _MONTHS = (
@@ -186,6 +186,11 @@ async def start_fresh(
             session, staff_id=staff.id, branch_id=branch_id, year=py, month=pm,
             from_balance=bal, note=note, user_id=user_id,
         )
+    # Record the go-live month: earlier months become practice runs that can be
+    # previewed but never closed, so trial data can't leak into balances again.
+    await config_service.set_values(
+        session, {"payroll_start_month": f"{year}-{month:02d}"}, user_id=user_id
+    )
     await session.flush()
 
     summary = _summary(year, month, plan)

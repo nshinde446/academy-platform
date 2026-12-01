@@ -17,6 +17,10 @@ export interface PayrollConfig {
   allow_manager_approver: boolean;
   prorate_on_join_leave: boolean;
   prorate_rounding: number;
+  /** Go-live month "YYYY-MM"; earlier months are practice (preview only). */
+  payroll_start_month: string | null;
+  /** Weekly off days, Python weekday numbers (Mon=0 … Sun=6). */
+  weekly_off_days: number[];
 }
 
 export interface Holiday {
@@ -27,6 +31,14 @@ export interface Holiday {
   credit_days: number;
 }
 
+export interface MonthCalendar {
+  days_in_month: number;
+  weekly_offs: number;
+  weekly_off_names: string[];
+  holidays: number;
+  suggested_required: number;
+}
+
 export interface MonthSettings {
   year: number;
   month: number;
@@ -34,7 +46,27 @@ export interface MonthSettings {
   lifecycle: "OPEN" | "CLOSED" | "LOCKED" | "NOT_SET";
   notes: string | null;
   holidays: Holiday[];
+  calendar?: MonthCalendar | null;
+  practice?: boolean;
+  payroll_start?: string | null;
 }
+
+export interface MonthCheckItem {
+  level: "error" | "warning";
+  code: string;
+  message: string;
+}
+
+export interface MonthChecks {
+  year: number;
+  month: number;
+  can_close: boolean;
+  items: MonthCheckItem[];
+  low_attendance: number;
+  pending_requests: number;
+}
+
+export type StatusTone = "good" | "warn" | "danger" | "muted";
 
 export interface ReportRow {
   staff_id: string;
@@ -53,6 +85,41 @@ export interface ReportRow {
   uncovered_days: number;
   deferred_days: number;
   late_fine_total: number;
+  makeup_days: number;
+  effective_required: number;
+  /** Plain-language status + the arithmetic behind it (backend explain_service). */
+  status_code: string;
+  status_label: string;
+  status_tone: StatusTone;
+  explanation: string[];
+}
+
+export interface CalendarDay {
+  date: string;
+  kind: "present" | "late" | "half" | "holiday" | "weekly_off" | "absent" | "none";
+  note: string | null;
+}
+
+export interface StaffMonthDetail {
+  year: number;
+  month: number;
+  lifecycle: string;
+  practice: boolean;
+  row: ReportRow;
+  days: CalendarDay[];
+}
+
+export interface StaffMonthHistory {
+  year: number;
+  month: number;
+  label: string;
+  status_code: string;
+  status_label: string;
+  status_tone: StatusTone;
+  present_days: number;
+  required_days: number;
+  balance_out: number;
+  summary: string;
 }
 
 // ── opening balances (client Point 1) ────────────────────────────────────────
@@ -88,12 +155,15 @@ export interface ReportResponse {
   year: number;
   month: number;
   lifecycle: string;
+  practice?: boolean;
+  payroll_start?: string | null;
   rows: ReportRow[];
   totals: {
     staff_count: number;
     present_days: number;
     uncovered_days: number;
     late_fine_total: number;
+    needs_attention?: number;
   };
 }
 
@@ -107,6 +177,7 @@ export interface LedgerRow {
   note: string | null;
   created_by: string | null;
   created_at: string | null;
+  description?: string;
 }
 
 export interface LedgerResponse {
@@ -114,6 +185,7 @@ export interface LedgerResponse {
   emp_code: string;
   name: string;
   current_balance: number;
+  months?: StaffMonthHistory[];
   rows: LedgerRow[];
 }
 
@@ -345,6 +417,38 @@ export function useLedger(branchId: string | undefined, staffId: string | undefi
         params: { branch_id: branchId },
       })).data,
     enabled: !!branchId && !!staffId,
+  });
+}
+
+export function useStaffMonth(
+  branchId: string | undefined,
+  staffId: string | undefined,
+  year: number,
+  month: number,
+) {
+  return useQuery<StaffMonthDetail>({
+    queryKey: [...payrollKeys.all, "staff-month", branchId ?? "", staffId ?? "", year, month],
+    queryFn: async () =>
+      (await apiClient.get<StaffMonthDetail>(`/api/v1/payroll/staff/${staffId}/month`, {
+        params: { branch_id: branchId, year, month },
+      })).data,
+    enabled: !!branchId && !!staffId,
+  });
+}
+
+export function useMonthChecks(
+  branchId: string | undefined,
+  year: number,
+  month: number,
+  enabled = true,
+) {
+  return useQuery<MonthChecks>({
+    queryKey: [...payrollKeys.all, "checks", branchId ?? "", year, month],
+    queryFn: async () =>
+      (await apiClient.get<MonthChecks>(`/api/v1/payroll/months/${year}/${month}/checks`, {
+        params: { branch_id: branchId },
+      })).data,
+    enabled: !!branchId && enabled,
   });
 }
 

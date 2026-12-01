@@ -56,10 +56,11 @@ export function FreshStartCard({
 
   return (
     <section className="flex flex-col gap-2 rounded-md border border-dashed p-4">
-      <h2 className="text-sm font-semibold">Start payroll fresh from {label}</h2>
+      <h2 className="text-sm font-semibold">Go live: start payroll fresh from {label}</h2>
       <p className="text-sm text-muted-foreground">
-        Use this once, when payroll goes live. Months before {label} are retired
-        and every staff member starts {label} with an off-day balance of 0.
+        Use this once, when payroll goes live. Months before {label} are retired,
+        every staff member starts {label} with 0 banked days, and {label} becomes
+        the go-live month (earlier months can only be practice runs from then on).
       </p>
       {blocked && (
         <p className="text-sm text-destructive" role="alert">

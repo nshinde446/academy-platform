@@ -23,14 +23,15 @@ from app.modules.payroll.services import report_service
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 PDF_MIME = "application/pdf"
 
+# Plain vocabulary (one word per idea): "Banked days" is the carried off-day
+# balance, "Unpaid" the short days the bank could not cover.
 _REPORT_HEADERS = [
-    "Code", "Name", "Req.", "Present", "Half", "Paid L/H", "Net",
-    # Extra Days (off-day balance): Opening / this month (+/-) / Closing.
-    "Open", "+/-", "Close", "Uncovered", "Deferred", "Late Fine",
+    "Code", "Name", "Status", "Required", "Worked", "Half days", "Paid holidays",
+    "Banked (start)", "Change", "Banked (end)", "Unpaid", "Deferred", "Late Fine",
 ]
 # Column indexes (0-based) whose value is a day-balance and shows red when < 0.
 _BALANCE_COLS = {7, 8, 9}
-_LEDGER_HEADERS = ["Month", "Entry Type", "Days", "Running Balance", "By", "When"]
+_LEDGER_HEADERS = ["Month", "What happened", "Days", "Banked days", "By", "When"]
 
 
 def _num(v: float) -> str:
@@ -75,8 +76,9 @@ async def report(
 def _report_row_cells(r: dict) -> list[str]:
     bal_change = r.get("balance_change", r["balance_out"] - r["balance_in"])
     return [
-        r["emp_code"], r["name"], _num(r["required_days"]), _num(r["present_days"]),
-        str(r["half_days"]), _num(r["paid_leave_days"]), f'{r["net_days"]:+g}',
+        r["emp_code"], r["name"], r.get("status_label", ""),
+        _num(r.get("effective_required") or r["required_days"]), _num(r["present_days"]),
+        str(r["half_days"]), _num(r["paid_leave_days"]),
         _num(r["balance_in"]), f"{bal_change:+g}", _num(r["balance_out"]),
         _num(r["uncovered_days"]), _num(r["deferred_days"]), _num(r["late_fine_total"]),
     ]
@@ -98,9 +100,9 @@ def _report_html(brand: str, period: str, status: str, data: dict, gen: str) -> 
     t = data["totals"]
     totals_row = (
         "<tr>"
-        "<td colspan='3' style='text-align:right;font-weight:bold'>Totals</td>"
+        "<td colspan='4' style='text-align:right;font-weight:bold'>Totals</td>"
         f"<td class='c' style='font-weight:bold'>{_num(t['present_days'])}</td>"
-        "<td colspan='6'></td>"
+        "<td colspan='5'></td>"
         f"<td class='c' style='font-weight:bold'>{_num(t['uncovered_days'])}</td>"
         "<td></td>"
         f"<td class='c' style='font-weight:bold'>{_num(t['late_fine_total'])}</td>"
@@ -108,11 +110,15 @@ def _report_html(brand: str, period: str, status: str, data: dict, gen: str) -> 
         if data["rows"] else ""
     )
     empty = "" if data["rows"] else "<p class='sub'>No staff for this selection.</p>"
+    glossary = (
+        "<p class='sub'>Banked days: off days carried month to month (negative = "
+        "days owed). Unpaid: short days the bank could not cover.</p>"
+    )
     doc = (
         f"<h1>{ex._esc(brand)} — Monthly Payroll Attendance Report</h1>"
         f"<p class='sub'>{ex._esc(period)} · Status: {ex._esc(status)} · "
         f"{t['staff_count']} staff</p>"
-        f"<table><tr>{ths}</tr>{body}{totals_row}</table>{empty}"
+        f"<table><tr>{ths}</tr>{body}{totals_row}</table>{empty}{glossary}"
     )
     return ex._doc(doc, gen)
 
@@ -145,11 +151,11 @@ def _report_xlsx(brand: str, period: str, status: str, data: dict) -> bytes:
         t = data["totals"]
         tr = head + 1 + len(data["rows"])
         ws.cell(row=tr, column=2, value="Totals").font = Font(bold=True)
-        ws.cell(row=tr, column=4, value=_num(t["present_days"])).font = Font(bold=True)
+        ws.cell(row=tr, column=5, value=_num(t["present_days"])).font = Font(bold=True)
         ws.cell(row=tr, column=13, value=_num(t["late_fine_total"])).font = Font(bold=True)
     else:
         ws.cell(row=head + 1, column=1, value="No staff for this selection.")
-    for c, w in enumerate((10, 22, 7, 9, 6, 9, 7, 7, 7, 7, 10, 9, 10), start=1):
+    for c, w in enumerate((10, 22, 30, 9, 8, 9, 12, 13, 8, 12, 8, 9, 10), start=1):
         ws.column_dimensions[get_column_letter(c)].width = w
     return ex._xlsx_bytes(wb)
 
@@ -172,8 +178,9 @@ async def ledger(
 
 def _ledger_row_cells(r: dict) -> list[str]:
     when = r["created_at"].strftime("%d-%m-%Y") if r.get("created_at") else "—"
+    what = r.get("description", r["entry_type"]).split(" (")[0]
     return [
-        _month_label(r["year"], r["month"]), r["entry_type"], f'{r["days"]:+g}',
+        _month_label(r["year"], r["month"]), what, f'{r["days"]:+g}',
         _num(r["running_balance"]), r.get("created_by") or "—", when,
     ]
 
@@ -186,9 +193,9 @@ def _ledger_html(brand: str, data: dict, gen: str) -> str:
     )
     empty = "" if data["rows"] else "<p class='sub'>No ledger entries.</p>"
     doc = (
-        f"<h1>{ex._esc(brand)} — Carry-Forward Ledger</h1>"
+        f"<h1>{ex._esc(brand)} — Banked Days Ledger</h1>"
         f"<p class='sub'>Empcode: {ex._esc(data['emp_code'])} · {ex._esc(data['name'])} · "
-        f"Current balance: {_num(data['current_balance'])}</p>"
+        f"Banked days now: {_num(data['current_balance'])}</p>"
         f"<table><tr>{ths}</tr>{body}</table>{empty}"
     )
     return ex._doc(doc, gen)
@@ -204,7 +211,7 @@ def _ledger_xlsx(brand: str, data: dict) -> bytes:
     ws.title = "Ledger"
     ws["A1"] = brand
     ws["A1"].font = Font(bold=True, size=14)
-    ws["A2"] = "Carry-Forward Ledger"
+    ws["A2"] = "Banked Days Ledger"
     ws["A2"].font = Font(bold=True, size=12)
     ws["A3"] = f"Empcode: {data['emp_code']} · {data['name']} · Balance: {_num(data['current_balance'])}"
     head = 5
@@ -216,3 +223,75 @@ def _ledger_xlsx(brand: str, data: dict) -> bytes:
     for c, w in enumerate((16, 18, 8, 16, 20, 12), start=1):
         ws.column_dimensions[get_column_letter(c)].width = w
     return ex._xlsx_bytes(wb)
+
+
+# ── payslip-style monthly statement (one staff, one month) ───────────────────
+
+async def payslip(
+    session: AsyncSession,
+    *,
+    branch_id: uuid.UUID,
+    staff_id: uuid.UUID,
+    year: int,
+    month: int,
+) -> tuple[str, bytes, str]:
+    """A one-page attendance statement a manager can hand to the employee: the
+    same figures as the report, written as a payslip with the explanation."""
+    d = await report_service.staff_month_detail(
+        session, branch_id=branch_id, staff_id=staff_id, year=year, month=month
+    )
+    brand = get_settings().ACADEMY_BRAND_NAME
+    gen = ex.generated_stamp(await branch_timezone(session, branch_id))
+    html = _payslip_html(brand, _month_label(year, month), d, gen)
+    name = f"Payslip_{d['row']['emp_code']}_{year}-{month:02d}.pdf"
+    return name, await ex.render_html_to_pdf(html), PDF_MIME
+
+
+def _payslip_lines(r: dict) -> list[tuple[str, str]]:
+    eff = r.get("effective_required") or r["required_days"]
+    lines = [("Required working days", _num(eff))]
+    if r.get("makeup_days"):
+        lines.append(("  incl. make-up days (approved request)", _num(r["makeup_days"])))
+    lines += [
+        ("Days worked", _num(r["present_days"])
+         + (f" (incl. {r['half_days']} half)" if r["half_days"] else "")),
+        ("Paid holidays / leave", _num(r["paid_leave_days"])),
+        ("Total days counted", _num(r["present_days"] + r["paid_leave_days"])),
+        ("Banked days at start", _num(r["balance_in"])),
+        ("Banked days at end", _num(r["balance_out"])),
+        ("Unpaid days (salary deduction)", _num(r["uncovered_days"])),
+        ("Late fine", f"Rs. {_num(r['late_fine_total'])}"),
+    ]
+    return lines
+
+
+def _payslip_html(brand: str, period: str, d: dict, gen: str) -> str:
+    r = d["row"]
+    status_note = "" if d["lifecycle"] in ("CLOSED", "LOCKED") else (
+        "<p class='sub' style='color:#c0392b'>Draft: this month is not finalised "
+        "yet, so the figures may still change.</p>"
+    )
+    rows = "".join(
+        f"<tr><td>{ex._esc(k)}</td><td class='c'>{ex._esc(v)}</td></tr>"
+        for k, v in _payslip_lines(r)
+    )
+    explain = "".join(f"<li>{ex._esc(x)}</li>" for x in r.get("explanation", []))
+    doc = (
+        f"<h1>{ex._esc(brand)} — Monthly Attendance Statement</h1>"
+        f"<p class='sub'>{ex._esc(period)}</p>{status_note}"
+        "<table>"
+        f"<tr><th>Employee</th><td>{ex._esc(r['name'])}</td></tr>"
+        f"<tr><th>Code</th><td>{ex._esc(r['emp_code'])}</td></tr>"
+        f"<tr><th>Department</th><td>{ex._esc(r['department'])}</td></tr>"
+        f"<tr><th>Result</th><td><b>{ex._esc(r.get('status_label', ''))}</b></td></tr>"
+        "</table><br/>"
+        f"<table><tr><th>Item</th><th>Days</th></tr>{rows}</table>"
+        f"<h3>How this was worked out</h3><ul>{explain}</ul>"
+        "<p class='sub'>Banked days are off days carried from month to month. A "
+        "negative number means days owed, to be made up by working extra days."
+        "</p><br/><br/>"
+        "<table><tr><td style='border:none'>____________________<br/>Employee</td>"
+        "<td style='border:none'>____________________<br/>Authorised signatory</td>"
+        "</tr></table>"
+    )
+    return ex._doc(doc, gen)
