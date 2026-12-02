@@ -91,8 +91,10 @@ _WEEKDAY = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", 
 def calendar_days(
     year: int, month: int, weekly_offs: set[int], holiday_dates: list[date]
 ) -> dict:
-    """Suggested required days = days in month - weekly offs - holidays that fall
-    on a working day. Returned with its parts so the UI can show the sum."""
+    """Suggested required days = days in month - weekly offs. Holidays are NOT
+    subtracted: the engine already handles them (credited as worked days, or
+    taken off required days under "reduce_required"), so subtracting here would
+    count them twice. ``holidays`` is returned for display only."""
     total = calendar.monthrange(year, month)[1]
     offs = sum(
         1 for d in range(1, total + 1) if date(year, month, d).weekday() in weekly_offs
@@ -103,7 +105,7 @@ def calendar_days(
         "weekly_offs": offs,
         "weekly_off_names": [_WEEKDAY[d] for d in sorted(weekly_offs)],
         "holidays": hol,
-        "suggested_required": float(max(0, total - offs - hol)),
+        "suggested_required": float(max(0, total - offs)),
     }
 
 

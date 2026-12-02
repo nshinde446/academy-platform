@@ -27,6 +27,16 @@ import {
   signed,
 } from "./_components/payroll-ui";
 
+const PENDING_HINT = "Worked out when the month is finalised.";
+
+/** "2026-12-06" → "6 Dec". */
+function fmtShort(iso: string): string {
+  const d = new Date(`${iso}T00:00:00`);
+  return Number.isNaN(d.getTime())
+    ? iso
+    : d.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+}
+
 /** A banked-days cell: red when negative (days owed). */
 function banked(v: number, { sign = false }: { sign?: boolean } = {}) {
   const text = sign ? signed(v) : num(v);
@@ -150,6 +160,14 @@ export default function PayrollReportPage() {
         </div>
       </PageHeader>
 
+      {data?.in_progress && !data.practice && data.rows.length > 0 && (
+        <p className="rounded-md border bg-muted/40 px-3 py-2 text-sm" role="status">
+          {MONTHS[month - 1]} is still running. Statuses compare each person&apos;s days with
+          the working days so far{data.as_of ? ` (up to ${fmtShort(data.as_of)})` : ""}.
+          Banked days change only when the month is finalised.
+        </p>
+      )}
+
       {data?.practice && (
         <p className="rounded-md border border-dashed bg-muted/40 px-3 py-2 text-sm" role="status">
           This month is before payroll go-live ({data.payroll_start}). It is a practice
@@ -223,8 +241,12 @@ export default function PayrollReportPage() {
                     </TableCell>
                     <TableCell className="text-right">{num(r.paid_leave_days)}</TableCell>
                     <TableCell className="text-right">{banked(r.balance_in)}</TableCell>
-                    <TableCell className="text-right">{banked(r.balance_change, { sign: true })}</TableCell>
-                    <TableCell className="text-right">{banked(r.balance_out)}</TableCell>
+                    <TableCell className="text-right" title={r.in_progress ? PENDING_HINT : undefined}>
+                      {r.in_progress ? "—" : banked(r.balance_change, { sign: true })}
+                    </TableCell>
+                    <TableCell className="text-right" title={r.in_progress ? PENDING_HINT : undefined}>
+                      {r.in_progress ? "—" : banked(r.balance_out)}
+                    </TableCell>
                     <TableCell className="text-right">
                       {r.uncovered_days > 0 ? (
                         <span className="font-medium text-destructive">{num(r.uncovered_days)}</span>

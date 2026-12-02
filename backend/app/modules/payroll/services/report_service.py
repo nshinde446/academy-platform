@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import uuid
 
+import calendar
+from datetime import date, datetime, timedelta
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,6 +20,8 @@ from app.modules.payroll.models.payroll_models import (
     PayrollMonthSettings,
     PayrollStaffMonth,
 )
+from app.modules.attendance.services.daily_service import branch_timezone
+from app.modules.attendance.time_utils import get_tz
 from app.modules.payroll.services import (
     config_service,
     explain_service,
@@ -57,6 +62,67 @@ async def _staff_and_depts(
     return staff, depts
 
 
+async def _progress(
+    session: AsyncSession, branch_id: uuid.UUID, year: int, month: int, today: date
+) -> dict:
+    """How far through the month we are, in working days. "So far" runs to
+    *yesterday*: today's punches may not all be in yet."""
+    from app.modules.payroll.models.payroll_models import PayrollMonthHoliday
+
+    offs = await config_service.weekly_off_days(session)
+    last = calendar.monthrange(year, month)[1]
+    working = [
+        date(year, month, d) for d in range(1, last + 1)
+        if date(year, month, d).weekday() not in offs
+    ]
+    as_of = today - timedelta(days=1)
+    elapsed = sum(1 for d in working if d <= as_of)
+    holidays = [
+        (h.holiday_date, float(h.credit_days))
+        for h in (await session.execute(
+            select(PayrollMonthHoliday).where(
+                PayrollMonthHoliday.branch_id == branch_id,
+                PayrollMonthHoliday.year == year,
+                PayrollMonthHoliday.month == month,
+                PayrollMonthHoliday.is_deleted == False,  # noqa: E712
+            )
+        )).scalars().all()
+    ]
+    return {
+        "as_of": as_of,
+        "elapsed": elapsed,
+        "total": len(working),
+        "holidays": holidays,
+        "credited": str(await config_service.get_value(session, "holiday_treatment"))
+        == "credited",
+    }
+
+
+def _half(v: float) -> float:
+    return round(v * 2) / 2
+
+
+def _apply_progress(row: dict, p: dict, worked_dates: set) -> None:
+    """Expected days by now = required × (working days gone / working days in
+    the month), to the nearest half day. Credited so far = days worked plus
+    paid holidays already passed (not double-counting a worked holiday)."""
+    required = float(row["effective_required"] or row["required_days"])
+    expected = _half(required * p["elapsed"] / p["total"]) if p["total"] else 0.0
+    paid = 0.0
+    if p["credited"]:
+        seen: set = set()
+        for d, credit in p["holidays"]:
+            if d <= p["as_of"] and d not in seen and d not in worked_dates:
+                seen.add(d)
+                paid += credit
+    row["in_progress"] = True
+    row["as_of"] = p["as_of"]
+    row["elapsed_working_days"] = p["elapsed"]
+    row["total_working_days"] = p["total"]
+    row["expected_so_far"] = min(expected, required)
+    row["credited_so_far"] = float(row["present_days"]) + paid
+
+
 async def monthly_report(
     session: AsyncSession,
     *,
@@ -65,6 +131,7 @@ async def monthly_report(
     month: int,
     department_id: uuid.UUID | None = None,
     staff_id: uuid.UUID | None = None,
+    today: date | None = None,
 ) -> dict:
     settings = (await session.execute(
         select(PayrollMonthSettings).where(
@@ -85,8 +152,21 @@ async def monthly_report(
     )
     staff_ids = {s.id for s in staff}
 
+    # A draft month that hasn't ended is judged on progress so far, not against
+    # the whole month's requirement (on 2 Dec everyone would read "25 short").
+    if today is None:
+        today = datetime.now(
+            get_tz(await branch_timezone(session, branch_id))
+        ).date()
+    progress = None
+    if lifecycle not in ("CLOSED", "LOCKED") and today <= date(
+        year, month, calendar.monthrange(year, month)[1]
+    ):
+        progress = await _progress(session, branch_id, year, month, today)
+
     # Frozen snapshot for a finalised month; live preview otherwise.
     data: dict[uuid.UUID, dict] = {}
+    worked: dict[uuid.UUID, set] = {}
     if lifecycle in ("CLOSED", "LOCKED"):
         snaps = (await session.execute(
             select(PayrollStaffMonth).where(
@@ -130,6 +210,7 @@ async def monthly_report(
                     "makeup_days": comp.makeup_days,
                     "effective_required": comp.effective_required,
                 }
+                worked[comp.staff_id] = comp.worked_dates
 
     rows: list[dict] = []
     for s in staff:
@@ -158,6 +239,8 @@ async def monthly_report(
                 float(settings.required_days) if settings else 0.0,
             ),
         })
+        if progress is not None:
+            _apply_progress(rows[-1], progress, worked.get(s.id, set()))
         explain_service.annotate(rows[-1], year, month)
 
     totals = {
@@ -172,6 +255,8 @@ async def monthly_report(
     return {
         "year": year, "month": month, "lifecycle": lifecycle,
         "practice": practice, "payroll_start": start_label,
+        "in_progress": progress is not None,
+        "as_of": progress["as_of"] if progress else None,
         "rows": rows, "totals": totals,
     }
 

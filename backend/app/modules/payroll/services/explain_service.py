@@ -29,6 +29,12 @@ EXTRA = "extra"
 SHORT_COVERED = "short_covered"
 SHORT_OWED = "short_owed"
 SHORT_UNPAID = "short_unpaid"
+# A draft month that is still running: judged on progress so far.
+NOT_STARTED = "not_started"
+ON_TRACK = "on_track"
+AHEAD = "ahead"
+BEHIND = "behind"
+NO_ATTENDANCE_YET = "no_attendance_yet"
 
 TONE = {
     NO_SETUP: "muted",
@@ -38,7 +44,16 @@ TONE = {
     SHORT_COVERED: "warn",
     SHORT_OWED: "warn",
     SHORT_UNPAID: "danger",
+    NOT_STARTED: "muted",
+    ON_TRACK: "good",
+    AHEAD: "good",
+    BEHIND: "warn",
+    NO_ATTENDANCE_YET: "danger",
 }
+
+# Behind by up to this many days still reads "On track" (a missed punch or
+# a day of lag shouldn't flag the whole staff).
+_BEHIND_SLACK = 1.0
 
 
 def n(v: float) -> str:
@@ -70,6 +85,8 @@ def status(row: dict) -> tuple[str, str]:
     # otherwise read as "extra, banked", which is misleading.
     if required <= 0:
         return NO_SETUP, "Month not set up"
+    if row.get("in_progress"):
+        return _pace_status(row)
     if present == 0 and float(row["paid_leave_days"]) == 0:
         return NO_ATTENDANCE, "No attendance recorded"
     if net == 0:
@@ -81,6 +98,63 @@ def status(row: dict) -> tuple[str, str]:
     if float(row["balance_out"]) < 0:
         return SHORT_OWED, f"{days(net)} short, owes {days(row['balance_out'])}"
     return SHORT_COVERED, f"{days(net)} short, covered by banked days"
+
+
+def _pace_status(row: dict) -> tuple[str, str]:
+    expected = float(row["expected_so_far"])
+    credited = float(row["credited_so_far"])
+    if int(row.get("elapsed_working_days") or 0) == 0:
+        return NOT_STARTED, "Month just started"
+    if credited == 0 and int(row["elapsed_working_days"]) >= 3:
+        return NO_ATTENDANCE_YET, "No attendance yet this month"
+    diff = credited - expected
+    if diff >= 1:
+        return AHEAD, f"Ahead by {days(diff)}"
+    if diff >= -_BEHIND_SLACK:
+        return ON_TRACK, "On track"
+    return BEHIND, f"Behind by {days(diff)} so far"
+
+
+def _short_date(d) -> str:
+    return f"{d.day} {calendar.month_abbr[d.month]}"
+
+
+def _explain_progress(row: dict) -> list[str]:
+    required = float(row.get("effective_required") or row["required_days"])
+    expected = float(row["expected_so_far"])
+    credited = float(row["credited_so_far"])
+    gone = int(row["elapsed_working_days"])
+    total = int(row["total_working_days"])
+    left = max(0, total - gone)
+    still = max(0.0, required - credited)
+    lines = [
+        f"This month is still running. Figures are up to {_short_date(row['as_of'])} "
+        f"({gone} of {total} working days gone).",
+        f"Required for the whole month: {days(required)}.",
+        f"Counted so far: {days(credited)}"
+        + (f" (incl. {row['half_days']} half day{'s' if row['half_days'] != 1 else ''})"
+           if row.get("half_days") else "") + ".",
+        f"Expected by now: {days(expected)}.",
+    ]
+    diff = credited - expected
+    if diff >= 1:
+        lines.append(f"Ahead of pace by {days(diff)}.")
+    elif diff >= -_BEHIND_SLACK:
+        lines.append("On pace for the month.")
+    else:
+        lines.append(f"Behind pace by {days(diff)}.")
+    lines.append(
+        f"Still needed: {days(still)} in the {left} working day{'s' if left != 1 else ''} left."
+        if still > 0 else "Already met the month's requirement."
+    )
+    b_in = float(row["balance_in"])
+    lines.append(
+        f"Banked days at the start: {n(b_in)}. They change only when the month is finalised."
+    )
+    fine = float(row.get("late_fine_total") or 0)
+    if fine > 0:
+        lines.append(f"Late fine so far: ₹{n(fine)}.")
+    return lines
 
 
 def explain(row: dict, year: int, month: int) -> list[str]:
@@ -97,6 +171,8 @@ def explain(row: dict, year: int, month: int) -> list[str]:
     b_out = float(row["balance_out"])
     unpaid = float(row["uncovered_days"])
 
+    if effective > 0 and row.get("in_progress"):
+        return _explain_progress(row)
     if effective <= 0:
         return [
             "This month is not set up yet, so there is nothing to compare "

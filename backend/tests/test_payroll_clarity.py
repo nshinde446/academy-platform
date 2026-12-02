@@ -127,7 +127,8 @@ async def test_report_rows_carry_status_and_explanation(db_session, seed_data):
 
 async def test_calendar_suggests_required_days(db_session, seed_data):
     await _month(db_session, 2026, 12, 26)
-    # Dec 2026: 31 days, 4 Sundays; Christmas (Fri) is a working-day holiday.
+    # Dec 2026: 31 days, 4 Sundays → 27. Christmas (Fri) is shown but NOT
+    # subtracted: the engine already credits it (or reduces required by it).
     db_session.add(PayrollMonthHoliday(
         branch_id=BR, year=2026, month=12, holiday_date=date(2026, 12, 25),
         title="Christmas", kind="HOLIDAY", credit_days=1,
@@ -136,8 +137,76 @@ async def test_calendar_suggests_required_days(db_session, seed_data):
     cal = (await month_service.get_month(db_session, BR, 2026, 12))["calendar"]
     assert cal == {
         "days_in_month": 31, "weekly_offs": 4, "weekly_off_names": ["Sunday"],
-        "holidays": 1, "suggested_required": 26.0,
+        "holidays": 1, "suggested_required": 27.0,
     }
+
+
+# ── month still running: progress, not whole-month shortfall ─────────────────
+
+async def test_running_month_is_judged_on_progress(db_session, seed_data):
+    await _off_day(db_session)
+    keeping_up = await _staff(db_session, "91000", "Abhishek")
+    behind = await _staff(db_session, "91001", "Bina")
+    absent = await _staff(db_session, "91002", "Chetan")
+    await _month(db_session, 2026, 12, 27)
+    # Today = Mon 7 Dec → "so far" runs to Sun 6 Dec: Tue 1–Sat 5 = 5 working days.
+    await _present(db_session, keeping_up, 2026, 12, 5)
+    await _present(db_session, behind, 2026, 12, 2)
+    rep = await report_service.monthly_report(
+        db_session, branch_id=BR, year=2026, month=12, today=date(2026, 12, 7),
+    )
+    assert rep["in_progress"] is True and rep["as_of"] == date(2026, 12, 6)
+    by = {r["emp_code"]: r for r in rep["rows"]}
+
+    r = by["91000"]
+    assert r["expected_so_far"] == 5.0          # 27 × 5/27 working days
+    assert r["credited_so_far"] == 5.0
+    assert (r["status_code"], r["status_label"]) == (ex.ON_TRACK, "On track")
+    assert r["explanation"][0].startswith("This month is still running. Figures are up to 6 Dec")
+    assert "Still needed: 22 days in the 22 working days left." in r["explanation"]
+    # Whole-month figures are still there, untouched, for when it ends.
+    assert r["net_days"] == -22.0
+
+    assert by["91001"]["status_label"] == "Behind by 3 days so far"
+    assert by["91001"]["status_tone"] == "warn"
+    assert by["91002"]["status_code"] == ex.NO_ATTENDANCE_YET
+    assert rep["totals"]["needs_attention"] == 2
+
+
+async def test_running_month_counts_passed_holidays_and_slack(db_session, seed_data):
+    await _off_day(db_session)
+    s = await _staff(db_session, "91000")
+    await _month(db_session, 2026, 12, 27)
+    db_session.add(PayrollMonthHoliday(
+        branch_id=BR, year=2026, month=12, holiday_date=date(2026, 12, 4),
+        title="Local holiday", kind="HOLIDAY", credit_days=1,
+    ))
+    await db_session.flush()
+    await _present(db_session, s, 2026, 12, 3)      # 1–3 Dec, 4th is the holiday
+    rep = await report_service.monthly_report(
+        db_session, branch_id=BR, year=2026, month=12, today=date(2026, 12, 7),
+    )
+    r = rep["rows"][0]
+    assert r["credited_so_far"] == 4.0              # 3 worked + 1 passed holiday
+    # One day behind (5 expected) is within slack: a missed punch isn't a flag.
+    assert r["status_label"] == "On track"
+
+
+async def test_first_day_and_finished_month(db_session, seed_data):
+    await _off_day(db_session)
+    s = await _staff(db_session, "91000")
+    await _month(db_session, 2026, 12, 27)
+    await _present(db_session, s, 2026, 12, 1)
+    first = await report_service.monthly_report(
+        db_session, branch_id=BR, year=2026, month=12, today=date(2026, 12, 1),
+    )
+    assert first["rows"][0]["status_label"] == "Month just started"
+    # Once the month is over, the normal whole-month wording comes back.
+    over = await report_service.monthly_report(
+        db_session, branch_id=BR, year=2026, month=12, today=date(2027, 1, 1),
+    )
+    assert over["in_progress"] is False
+    assert over["rows"][0]["status_label"] == "26 days short, owes 26 days"
 
 
 # ── pre-close checks ─────────────────────────────────────────────────────────
