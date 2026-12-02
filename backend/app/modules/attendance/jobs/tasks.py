@@ -296,3 +296,56 @@ async def _run_smartoffice_poll() -> dict:
 def smartoffice_poll():
     """Beat entrypoint — pull recent SmartOffice punches for the configured branch."""
     return run_task(_run_smartoffice_poll)
+
+
+# ── Staff attendance policy refresh (Staff Attendance & Late Fine FRS) ───────
+# A day is judged when its punches arrive, but a teacher's first lecture can be
+# rescheduled, marked no-show or handed to a substitute later that same day.
+# Hourly, re-judge every staff-day of the branch-local TODAY; in the first local
+# hour also finalise YESTERDAY (late no-show marks). Older days are never touched
+# here — FRS §9: past records change only on an explicit admin recalculation.
+
+
+def staff_refresh_days(now_utc: datetime, tz_name: str | None) -> list[date]:
+    """The branch-local days the hourly refresh re-judges right now."""
+    from datetime import timedelta
+
+    if now_utc.tzinfo is None:
+        now_utc = now_utc.replace(tzinfo=timezone.utc)
+    local = now_utc.astimezone(get_tz(tz_name))
+    days = [local.date()]
+    if local.hour == 0:
+        days.insert(0, local.date() - timedelta(days=1))
+    return days
+
+
+async def run_staff_policy_refresh(
+    session: AsyncSession, now_utc: datetime
+) -> list[tuple[uuid.UUID, int]]:
+    from app.modules.attendance.services import staff_policy_service
+
+    branches = (await session.execute(
+        select(Branch.id, Branch.timezone).where(Branch.is_deleted == False)  # noqa: E712
+    )).all()
+    out: list[tuple[uuid.UUID, int]] = []
+    for branch_id, tz_name in branches:
+        days = staff_refresh_days(now_utc, tz_name)
+        res = await staff_policy_service.recalculate(
+            session, branch_id=branch_id, start=days[0], end=days[-1],
+        )
+        out.append((branch_id, res["evaluated"]))
+    return out
+
+
+async def _run_staff_policy_refresh(now_utc: datetime | None = None):
+    now = now_utc or datetime.now(timezone.utc)
+    async with async_session_factory() as session:
+        result = await run_staff_policy_refresh(session, now)
+        await session.commit()
+    return [(str(b), n) for b, n in result]
+
+
+@celery_app.task(name="attendance.staff_policy_refresh")
+def staff_policy_refresh():
+    """Beat entrypoint — hourly re-judge of today's staff days."""
+    return run_task(_run_staff_policy_refresh)

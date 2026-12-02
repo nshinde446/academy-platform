@@ -173,6 +173,8 @@ async def upsert_month(
         session, branch_id=branch_id, year=year, month=month,
         required_days=body.required_days, notes=body.notes, reason=body.reason,
         user_id=current_user["user_id"], ip=_ip(request),
+        required_days_teaching=body.required_days_teaching,
+        required_days_non_teaching=body.required_days_non_teaching,
     )
     await session.commit()
     return out

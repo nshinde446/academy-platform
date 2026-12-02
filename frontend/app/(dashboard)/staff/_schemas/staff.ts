@@ -1,5 +1,9 @@
 // Mirrors backend Pydantic schemas in app/modules/staff/schemas/staff_schemas.py
 
+/** TEACHING = late fine judged on the first lecture of the day; NON_TEACHING =
+ * judged on that day's shift start (Staff Attendance & Late Fine FRS). */
+export type StaffType = "TEACHING" | "NON_TEACHING";
+
 export interface DepartmentWithAllocation {
   id: string;
   branch_id: string;
@@ -27,6 +31,7 @@ export interface StaffResponse {
   shift_start: string | null;
   shift_end: string | null;
   weekly_off_days: string | null;
+  staff_type: StaffType;
   status: string;
 }
 
@@ -59,6 +64,7 @@ export interface StaffUpdate {
   shift_start?: string | null;
   shift_end?: string | null;
   weekly_off_days?: string | null;
+  staff_type?: StaffType | null;
 }
 
 export interface ImportSummary {

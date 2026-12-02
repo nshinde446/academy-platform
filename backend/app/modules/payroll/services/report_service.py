@@ -23,6 +23,7 @@ from app.modules.payroll.models.payroll_models import (
 from app.modules.attendance.services.daily_service import branch_timezone
 from app.modules.attendance.time_utils import get_tz
 from app.modules.payroll.services import (
+    calc_service,
     config_service,
     explain_service,
     ledger_service,
@@ -208,6 +209,10 @@ async def monthly_report(
                     "late_fine_total": float(sn.late_fine_total),
                     "makeup_days": float(sn.makeup_days),
                     "effective_required": float(sn.effective_required),
+                    "late_days": int(sn.late_days or 0),
+                    "comp_off_days": float(sn.comp_off_days or 0),
+                    "flag_counts": dict(sn.flag_counts or {}),
+                    "staff_type": sn.staff_type,
                 }
     else:
         for comp in await payroll_service.preview_month(
@@ -227,6 +232,10 @@ async def monthly_report(
                     "late_fine_total": comp.late_fine_total,
                     "makeup_days": comp.makeup_days,
                     "effective_required": comp.effective_required,
+                    "late_days": comp.late_days,
+                    "comp_off_days": comp.comp_off_days,
+                    "flag_counts": comp.flag_counts,
+                    "staff_type": comp.staff_type,
                 }
                 worked[comp.staff_id] = comp.day_credits
 
@@ -238,7 +247,12 @@ async def monthly_report(
             "emp_code": s.emp_code,
             "name": _staff_name(s),
             "department": depts.get(s.department_id, "—"),
-            "required_days": d.get("required_days", float(settings.required_days) if settings else 0.0),
+            "designation": s.designation,
+            "staff_type": d.get("staff_type") or s.staff_type or "NON_TEACHING",
+            "late_days": d.get("late_days", 0),
+            "comp_off_days": d.get("comp_off_days", 0.0),
+            "flag_counts": d.get("flag_counts", {}),
+            "required_days": d.get("required_days", calc_service.required_for(settings, s)),
             "present_days": d.get("present_days", 0.0),
             "half_days": d.get("half_days", 0),
             "paid_leave_days": d.get("paid_leave_days", 0.0),
@@ -253,8 +267,7 @@ async def monthly_report(
             "late_fine_total": d.get("late_fine_total", 0.0),
             "makeup_days": d.get("makeup_days", 0.0),
             "effective_required": d.get(
-                "effective_required",
-                float(settings.required_days) if settings else 0.0,
+                "effective_required", calc_service.required_for(settings, s),
             ),
         })
         if progress is not None:
@@ -266,6 +279,10 @@ async def monthly_report(
         "present_days": round(sum(r["present_days"] for r in rows), 1),
         "uncovered_days": round(sum(r["uncovered_days"] for r in rows), 1),
         "late_fine_total": round(sum(r["late_fine_total"] for r in rows), 2),
+        "late_days": sum(r["late_days"] for r in rows),
+        "comp_off_days": round(sum(r["comp_off_days"] for r in rows), 1),
+        "teaching_count": sum(1 for r in rows if r["staff_type"] == "TEACHING"),
+        "non_teaching_count": sum(1 for r in rows if r["staff_type"] != "TEACHING"),
     }
     totals["needs_attention"] = sum(
         1 for r in rows if r["status_tone"] in ("warn", "danger")

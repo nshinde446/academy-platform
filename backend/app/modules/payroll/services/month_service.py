@@ -109,6 +109,10 @@ def calendar_days(
     }
 
 
+def _opt(v) -> float | None:
+    return float(v) if v is not None else None
+
+
 async def get_month(
     session: AsyncSession, branch_id: uuid.UUID, year: int, month: int
 ) -> dict:
@@ -119,6 +123,8 @@ async def get_month(
         "year": year,
         "month": month,
         "required_days": float(s.required_days) if s else 0.0,
+        "required_days_teaching": _opt(s.required_days_teaching) if s else None,
+        "required_days_non_teaching": _opt(s.required_days_non_teaching) if s else None,
         "lifecycle": s.lifecycle if s else "NOT_SET",
         "notes": s.notes if s else None,
         "calendar": calendar_days(
@@ -170,8 +176,11 @@ async def upsert_month(
     reason: str | None,
     user_id: uuid.UUID,
     ip: str | None,
+    required_days_teaching: float | None = None,
+    required_days_non_teaching: float | None = None,
 ) -> dict:
-    """Create or update a month's required days (§1). Editing a CLOSED/LOCKED
+    """Create or update a month's required days (§1), optionally with separate
+    targets for teaching and non-teaching staff. Editing a CLOSED/LOCKED
     month needs a reason and triggers a recompute of that month and later ones
     (§12). All changes are audited."""
     if not 1 <= month <= 12:
@@ -182,6 +191,8 @@ async def upsert_month(
         s = PayrollMonthSettings(
             branch_id=branch_id, year=year, month=month,
             required_days=required_days, notes=notes, lifecycle="OPEN",
+            required_days_teaching=required_days_teaching,
+            required_days_non_teaching=required_days_non_teaching,
             created_by=user_id,
         )
         session.add(s)
@@ -192,8 +203,14 @@ async def upsert_month(
                 status_code=422,
                 detail="A reason is required to change a closed or locked month",
             )
-        old = {"required_days": float(s.required_days), "notes": s.notes}
+        old = {
+            "required_days": float(s.required_days), "notes": s.notes,
+            "required_days_teaching": _opt(s.required_days_teaching),
+            "required_days_non_teaching": _opt(s.required_days_non_teaching),
+        }
         s.required_days = required_days
+        s.required_days_teaching = required_days_teaching
+        s.required_days_non_teaching = required_days_non_teaching
         s.notes = notes
         s.updated_by = user_id
         action = "Update Payroll Month"
@@ -212,6 +229,8 @@ async def upsert_month(
         old_values=old,
         new_values={
             "required_days": required_days, "notes": notes,
+            "required_days_teaching": required_days_teaching,
+            "required_days_non_teaching": required_days_non_teaching,
             "reason": reason, "recomputed": recomputed,
         },
         ip_address=ip, branch_id=branch_id,

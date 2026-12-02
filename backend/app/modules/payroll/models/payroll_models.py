@@ -86,6 +86,11 @@ class PayrollMonthSettings(BaseModel):
     year: Mapped[int] = mapped_column(Integer, nullable=False)
     month: Mapped[int] = mapped_column(Integer, nullable=False)  # 1–12
     required_days: Mapped[float] = mapped_column(_DAYS, nullable=False)
+    # Per staff type targets (mig 0076). NULL = use ``required_days``. Lets
+    # teachers (e.g. 24) and non-teaching staff (e.g. 26) carry different
+    # monthly targets in the same month.
+    required_days_teaching: Mapped[float | None] = mapped_column(_DAYS, nullable=True)
+    required_days_non_teaching: Mapped[float | None] = mapped_column(_DAYS, nullable=True)
     # Month lifecycle (§6): OPEN | CLOSED | LOCKED. Distinct from BaseModel.status
     # (the generic active/inactive record flag), which is left untouched.
     lifecycle: Mapped[str] = mapped_column(
@@ -175,6 +180,12 @@ class PayrollStaffMonth(BaseModel):
     # Uncovered shortfall that an approved extra-day request deferred — not unpaid.
     deferred_days: Mapped[float] = mapped_column(_DAYS, nullable=False, default=0)
     late_fine_total: Mapped[float] = mapped_column(_MONEY, nullable=False, default=0)
+    # Attendance-policy figures (mig 0076): staff type at close, late days,
+    # comp-off days worked, and per-flag day counts.
+    staff_type: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    late_days: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    comp_off_days: Mapped[float] = mapped_column(_DAYS, nullable=False, default=0, server_default="0")
+    flag_counts: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     # Mirrors the owning month's lifecycle (§6) so a row carries its own state.
     # Distinct from BaseModel.status (generic active/inactive).

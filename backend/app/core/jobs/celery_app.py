@@ -77,6 +77,13 @@ celery_app.conf.update(
             "task": "notifications.lecture_reminders",
             "schedule": crontab(minute="*/15"),
         },
+        # Staff attendance policy: hourly re-judge of today's staff days (picks up
+        # same-day lecture reschedules / no-shows); finalises yesterday at local
+        # 00:xx. Never rewrites older days (explicit admin recalculation only).
+        "attendance-staff-policy-refresh": {
+            "task": "attendance.staff_policy_refresh",
+            "schedule": crontab(minute="20"),
+        },
         # Fees auto-overdue: mark past-due installments OVERDUE once a day. Beat
         # fires hourly; each branch triggers only in its local 06:00 hour, and the
         # sweep is idempotent so extra firings are no-ops.

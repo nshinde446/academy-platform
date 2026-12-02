@@ -23,9 +23,19 @@ from app.modules.staff.schemas.staff_schemas import (
     LinkTeacherRequest,
     ProductivitySummaryResponse,
     StaffCreate,
+    AttendancePolicyResponse,
+    AttendancePolicyUpdate,
+    ExceptionsResponse,
+    RecalculateRequest,
+    RecalculateResponse,
+    ShiftOverrideCreate,
+    ShiftOverrideRow,
+    ShiftWeekUpdate,
+    StaffCalendarResponse,
     StaffDayRegisterRow,
     StaffManualMarkRequest,
     StaffResponse,
+    StaffShiftRow,
     StaffUpdate,
 )
 from app.modules.staff.services import import_service, staff_service
@@ -271,13 +281,245 @@ async def staff_manual_mark(
     await staff_daily_service.manual_mark(
         session, staff_id=body.staff_id, branch_id=branch_id, day=body.day,
         in_time=body.in_time, out_time=body.out_time,
-        user_id=current_user["user_id"],
+        user_id=current_user["user_id"], reason=body.reason,
     )
     # Return the refreshed register row for that staff so the UI updates in place.
     rows = await staff_daily_service.day_register(
         session, branch_id=branch_id, day=body.day,
     )
     return next(r for r in rows if r["staff_id"] == body.staff_id)
+
+
+# ── Shifts, attendance policy, exceptions (Staff Attendance & Late Fine FRS) ──
+# Literal paths — declared before ``/{staff_id}``.
+
+_POLICY_ADMINS = ["super_admin", "branch_admin"]
+
+
+@router.get("/shifts", response_model=list[StaffShiftRow])
+async def list_shifts(
+    branch_id: uuid.UUID = Query(...),
+    department_id: uuid.UUID | None = Query(None),
+    current_user: dict = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+):
+    """Every staff member with staff type and day-wise weekly shift."""
+    from app.modules.attendance.services import staff_shift_service
+
+    return await staff_shift_service.overview(
+        session, branch_id=branch_id, department_id=department_id,
+    )
+
+
+@router.put("/shifts", response_model=list[StaffShiftRow])
+async def set_shifts(
+    body: ShiftWeekUpdate,
+    branch_id: uuid.UUID = Query(...),
+    current_user: dict = Depends(require_roles(_POLICY_ADMINS)),
+    session: AsyncSession = Depends(get_db),
+):
+    """Save one weekly shift (Mon–Sun) for the selected staff. Past day records
+    are not rewritten (recalculate explicitly for that)."""
+    from app.modules.attendance.services import staff_shift_service
+
+    await staff_shift_service.set_week(
+        session, branch_id=branch_id, staff_ids=body.staff_ids,
+        days=[d.model_dump() for d in body.days], user_id=current_user["user_id"],
+    )
+    return await staff_shift_service.overview(session, branch_id=branch_id)
+
+
+@router.get("/shift-overrides", response_model=list[ShiftOverrideRow])
+async def list_shift_overrides(
+    branch_id: uuid.UUID = Query(...),
+    start: date = Query(...),
+    end: date = Query(...),
+    current_user: dict = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+):
+    from app.modules.attendance.services import staff_shift_service
+
+    return await staff_shift_service.list_overrides(
+        session, branch_id=branch_id, start=start, end=end,
+    )
+
+
+@router.post("/shift-overrides", response_model=ShiftOverrideRow)
+async def create_shift_override(
+    body: ShiftOverrideCreate,
+    branch_id: uuid.UUID = Query(...),
+    current_user: dict = Depends(require_roles(_POLICY_ADMINS)),
+    session: AsyncSession = Depends(get_db),
+):
+    """One-day shift for a single date; replaces any override for that date."""
+    from app.modules.attendance.services import staff_shift_service
+
+    row = await staff_shift_service.upsert_override(
+        session, branch_id=branch_id, staff_id=body.staff_id,
+        override_date=body.override_date, is_weekly_off=body.is_weekly_off,
+        shift_start=body.shift_start, shift_end=body.shift_end,
+        min_work_minutes=body.min_work_minutes, reason=body.reason,
+        user_id=current_user["user_id"],
+    )
+    rows = await staff_shift_service.list_overrides(
+        session, branch_id=branch_id, start=row.override_date, end=row.override_date,
+    )
+    return next(r for r in rows if r["id"] == row.id)
+
+
+@router.delete("/shift-overrides/{override_id}", status_code=204)
+async def delete_shift_override(
+    override_id: uuid.UUID,
+    branch_id: uuid.UUID = Query(...),
+    current_user: dict = Depends(require_roles(_POLICY_ADMINS)),
+    session: AsyncSession = Depends(get_db),
+):
+    from app.modules.attendance.services import staff_shift_service
+
+    await staff_shift_service.delete_override(
+        session, branch_id=branch_id, override_id=override_id,
+        user_id=current_user["user_id"],
+    )
+    return Response(status_code=204)
+
+
+@router.get("/attendance-policy", response_model=AttendancePolicyResponse)
+async def get_attendance_policy(
+    branch_id: uuid.UUID = Query(...),
+    current_user: dict = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+):
+    from app.modules.attendance.services import staff_shift_service
+
+    return await staff_shift_service.get_policy(session, branch_id)
+
+
+@router.put("/attendance-policy", response_model=AttendancePolicyResponse)
+async def update_attendance_policy(
+    body: AttendancePolicyUpdate,
+    request: Request,
+    branch_id: uuid.UUID = Query(...),
+    current_user: dict = Depends(require_roles(_POLICY_ADMINS)),
+    session: AsyncSession = Depends(get_db),
+):
+    """Change the late-fine rules. Applies to days judged from now on; use
+    Recalculate to re-judge past days."""
+    from app.modules.attendance.services import staff_shift_service
+    from app.modules.audit.services import audit_service
+
+    before = await staff_shift_service.get_policy(session, branch_id)
+    changes = body.model_dump(exclude_unset=True)
+    after = await staff_shift_service.update_policy(
+        session, branch_id=branch_id, changes=changes, user_id=current_user["user_id"],
+    )
+    await audit_service.log_action(
+        session, user_id=current_user["user_id"], action="Update Staff Attendance Policy",
+        table_name="staff_attendance_policy", record_id=before["branch_id"],
+        old_values={k: before.get(k) for k in changes},
+        new_values=changes,
+        ip_address=request.client.host if request.client else None,
+        branch_id=branch_id,
+    )
+    return after
+
+
+@router.post("/attendance/recalculate", response_model=RecalculateResponse)
+async def recalculate_attendance(
+    body: RecalculateRequest,
+    request: Request,
+    branch_id: uuid.UUID = Query(...),
+    current_user: dict = Depends(require_roles(_POLICY_ADMINS)),
+    session: AsyncSession = Depends(get_db),
+):
+    """Explicitly re-judge past staff days against the current shifts,
+    timetable and rules (FRS §9). At most 62 days per call."""
+    from fastapi import HTTPException
+
+    from app.modules.attendance.services import staff_policy_service
+    from app.modules.audit.services import audit_service
+
+    if body.start > body.end:
+        raise HTTPException(status_code=422, detail="From date must not be after To date")
+    if (body.end - body.start).days + 1 > 62:
+        raise HTTPException(status_code=422, detail="Recalculate at most 62 days at a time")
+    out = await staff_policy_service.recalculate(
+        session, branch_id=branch_id, start=body.start, end=body.end,
+        staff_ids=body.staff_ids,
+    )
+    await audit_service.log_action(
+        session, user_id=current_user["user_id"], action="Recalculate Staff Attendance",
+        table_name="staff_daily_attendance", record_id=branch_id,
+        new_values={
+            "start": body.start.isoformat(), "end": body.end.isoformat(),
+            "staff": out["staff"], "evaluated": out["evaluated"],
+        },
+        ip_address=request.client.host if request.client else None,
+        branch_id=branch_id,
+    )
+    return out
+
+
+@router.get("/exceptions", response_model=ExceptionsResponse)
+async def staff_exceptions(
+    branch_id: uuid.UUID = Query(...),
+    start: date = Query(...),
+    end: date = Query(...),
+    staff_type: str | None = Query(None, description="TEACHING | NON_TEACHING"),
+    department_id: uuid.UUID | None = Query(None),
+    staff_id: uuid.UUID | None = Query(None),
+    current_user: dict = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+):
+    """Late / Lecture Missed / Short Hours / Incomplete / Comp-Off / Manual
+    lists plus the per-staff fine summary for a period (FRS §8)."""
+    from app.modules.attendance.services import staff_exceptions_service
+
+    return await staff_exceptions_service.exceptions(
+        session, branch_id=branch_id, start=start, end=end, staff_type=staff_type,
+        department_id=department_id, staff_id=staff_id,
+    )
+
+
+@router.get("/exceptions/export")
+async def staff_exceptions_export(
+    branch_id: uuid.UUID = Query(...),
+    start: date = Query(...),
+    end: date = Query(...),
+    staff_type: str | None = Query(None),
+    department_id: uuid.UUID | None = Query(None),
+    current_user: dict = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+):
+    """The same lists as an Excel workbook (one sheet per list)."""
+    from app.core.config.settings import get_settings
+    from app.modules.attendance.services import staff_exceptions_service as svc
+
+    data = await svc.exceptions(
+        session, branch_id=branch_id, start=start, end=end, staff_type=staff_type,
+        department_id=department_id,
+    )
+    body = svc.build_xlsx(data, get_settings().ACADEMY_BRAND_NAME)
+    return _download(
+        f"StaffAttendanceExceptions_{start.isoformat()}_to_{end.isoformat()}.xlsx",
+        body, svc.XLSX_MIME,
+    )
+
+
+@router.get("/{staff_id}/calendar", response_model=StaffCalendarResponse)
+async def staff_calendar(
+    staff_id: uuid.UUID,
+    branch_id: uuid.UUID = Query(...),
+    year: int = Query(...),
+    month: int = Query(...),
+    current_user: dict = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+):
+    """Staff-wise month calendar: status, IN/OUT, flags and fine per day."""
+    from app.modules.attendance.services import staff_exceptions_service
+
+    return await staff_exceptions_service.calendar(
+        session, branch_id=branch_id, staff_id=staff_id, year=year, month=month,
+    )
 
 
 @router.get("/{staff_id}", response_model=StaffResponse)

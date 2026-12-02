@@ -17,6 +17,10 @@ import { useDepartments } from "../../staff/_hooks/use-staff";
 import { useStaffDayRegister } from "../_hooks/use-staff-attendance";
 import type { StaffDayRegisterRow } from "../_schemas/staff-attendance";
 import { StaffManualMarkDialog } from "./staff-manual-mark-dialog";
+import {
+  FlagBadges,
+  formatRupees,
+} from "../../staff/_components/attendance-flags";
 
 const SELECT_CLASS =
   "h-9 rounded-lg border border-input bg-background px-3 text-sm";
@@ -84,15 +88,19 @@ export function StaffDayRegister({
     let absent = 0;
     let missingOut = 0;
     let considered = 0;
+    let late = 0;
+    let fine = 0;
     for (const r of rows) {
       if (r.status === "WO" || r.status === "HOLIDAY") continue;
       considered += 1;
       if (PRESENT.has(r.status)) present += 1;
       else absent += 1;
       if (r.missed_signoff) missingOut += 1;
+      if (r.flags?.includes("LATE")) late += 1;
+      fine += r.fine ?? 0;
     }
     const pct = considered > 0 ? (present / considered) * 100 : 0;
-    return { present, absent, missingOut, considered, pct };
+    return { present, absent, missingOut, considered, pct, late, fine };
   }, [rows]);
 
   return (
@@ -125,7 +133,7 @@ export function StaffDayRegister({
       {rows.length > 0 && (
         <Card size="sm">
           <CardContent>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
               <Kpi
                 label="Present"
                 value={`${counts.pct.toFixed(0)}%`}
@@ -137,6 +145,8 @@ export function StaffDayRegister({
               />
               <Kpi label="Absent" value={String(counts.absent)} />
               <Kpi label="Missed punch-out" value={String(counts.missingOut)} />
+              <Kpi label="Late" value={String(counts.late)} />
+              <Kpi label="Fine today" value={formatRupees(counts.fine)} />
             </div>
           </CardContent>
         </Card>
@@ -172,6 +182,8 @@ export function StaffDayRegister({
                 <TableHead className="hidden lg:table-cell text-right">
                   OT
                 </TableHead>
+                <TableHead className="hidden md:table-cell">Flags</TableHead>
+                <TableHead className="hidden md:table-cell text-right">Fine</TableHead>
                 <TableHead className="text-right">Status</TableHead>
                 {canMark && (
                   <TableHead className="text-right">Action</TableHead>
@@ -196,7 +208,7 @@ export function StaffDayRegister({
                         className="ml-1 align-middle"
                         title={
                           r.marked_by
-                            ? `Manually marked by: ${r.marked_by}${r.marked_at ? ` at ${r.marked_at}` : ""}`
+                            ? `Manually marked by: ${r.marked_by}${r.marked_at ? ` at ${r.marked_at}` : ""}${r.manual_reason ? ` — ${r.manual_reason}` : ""}`
                             : "Manually marked"
                         }
                       >
@@ -227,6 +239,18 @@ export function StaffDayRegister({
                   </TableCell>
                   <TableCell className="hidden lg:table-cell text-right tabular-nums text-sm text-muted-foreground">
                     {fmtDuration(r.ot_minutes)}
+                  </TableCell>
+                  <TableCell className="hidden md:table-cell">
+                    <FlagBadges flags={r.flags ?? []} hide={["MANUAL_PUNCH"]} />
+                    {r.reference && (
+                      <span className="mt-0.5 block text-[11px] text-muted-foreground">
+                        {r.reference_kind === "LECTURE" ? "1st lecture" : "Shift"} {r.reference}
+                        {r.late_minutes ? ` · ${r.late_minutes} min late` : ""}
+                      </span>
+                    )}
+                  </TableCell>
+                  <TableCell className="hidden md:table-cell text-right tabular-nums text-sm">
+                    {r.fine ? formatRupees(r.fine) : "—"}
                   </TableCell>
                   <TableCell className="text-right">
                     <StatusBadge status={r.status} />

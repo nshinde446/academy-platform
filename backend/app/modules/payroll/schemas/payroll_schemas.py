@@ -39,6 +39,9 @@ class MonthSettingsResponse(BaseModel):
     year: int
     month: int
     required_days: float
+    # Per staff-type targets; None = use required_days for that type.
+    required_days_teaching: float | None = None
+    required_days_non_teaching: float | None = None
     lifecycle: str
     notes: str | None = None
     holidays: list[HolidayResponse] = []
@@ -67,6 +70,8 @@ class MonthChecksResponse(BaseModel):
 class MonthSettingsUpsert(BaseModel):
     model_config = {"extra": "forbid"}
     required_days: float = Field(ge=0, le=31)
+    required_days_teaching: float | None = Field(default=None, ge=0, le=31)
+    required_days_non_teaching: float | None = Field(default=None, ge=0, le=31)
     notes: str | None = None
     # Required when editing a month that is already CLOSED/LOCKED (§1/§12).
     reason: str | None = None
@@ -101,6 +106,13 @@ class ReportRow(BaseModel):
     emp_code: str
     name: str
     department: str
+    designation: str | None = None
+    # TEACHING | NON_TEACHING — drives the required days used and how the
+    # late fine was judged (first lecture vs shift start).
+    staff_type: str = "NON_TEACHING"
+    late_days: int = 0
+    comp_off_days: float = 0.0
+    flag_counts: dict[str, int] = {}
     required_days: float
     present_days: float
     half_days: int
@@ -137,6 +149,10 @@ class ReportTotals(BaseModel):
     uncovered_days: float
     late_fine_total: float
     needs_attention: int = 0
+    late_days: int = 0
+    comp_off_days: float = 0.0
+    teaching_count: int = 0
+    non_teaching_count: int = 0
 
 
 class ReportResponse(BaseModel):

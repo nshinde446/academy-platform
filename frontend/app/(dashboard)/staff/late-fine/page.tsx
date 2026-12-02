@@ -61,7 +61,7 @@ export default function LateFinePage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="Staff Late Fine Report"
-        description="Per-staff lateness vs the First Lecture Start Time, with per-day fines — for a single day or a date range."
+        description="Per-staff late fines for a day or a range. Teachers are judged on their first lecture of the day, non-teaching staff on that day's shift start. The fine amount is set under Staff → Attendance rules."
         actions={
           <Button variant="secondary" size="sm" render={<Link href="/staff" />}>
             Back to staff
@@ -115,7 +115,7 @@ export default function LateFinePage() {
             {busy ? "Generating…" : "Download report"}
           </Button>
           <span className="text-xs text-muted-foreground">
-            Single day: set From = To. Fines: 1–5 min ₹200 · 6–10 ₹500 · 11+ ₹1000.
+            Single day: set From = To. Fine rules: <Link className="underline" href="/staff/attendance-rules">Attendance rules</Link>.
           </span>
         </div>
       </div>
