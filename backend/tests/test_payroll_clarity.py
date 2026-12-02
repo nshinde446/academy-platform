@@ -82,6 +82,9 @@ def _row(**kw):
     (dict(present_days=20, net_days=-6, uncovered_days=6), ex.SHORT_UNPAID, "6 days unpaid"),
     (dict(present_days=0, net_days=-26, balance_out=-26), ex.NO_ATTENDANCE, "No attendance recorded"),
     (dict(required_days=0, effective_required=0, present_days=0), ex.NO_SETUP, "Month not set up"),
+    # Punches before the month is created must not read as "extra, banked".
+    (dict(required_days=0, effective_required=0, present_days=1, net_days=1, balance_out=1),
+     ex.NO_SETUP, "Month not set up"),
 ])
 def test_status_labels(kw, code, label):
     assert ex.status(_row(**kw)) == (code, label)
@@ -97,6 +100,15 @@ def test_explanation_traces_the_minus_35_case():
     assert lines[2] == "Result: 35 days short."
     assert "Banked days at the end: 0 − 35 = -35." in lines
     assert any("owed" in x for x in lines)
+
+
+def test_explanation_for_month_not_set_up():
+    lines = ex.explain(
+        _row(required_days=0, effective_required=0, present_days=1, net_days=1, balance_out=1),
+        2026, 12,
+    )
+    assert lines[0].startswith("This month is not set up yet")
+    assert lines[1] == "Worked so far: 1 day."
 
 
 async def test_report_rows_carry_status_and_explanation(db_session, seed_data):
