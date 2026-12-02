@@ -92,6 +92,13 @@ export interface ReportRow {
   status_label: string;
   status_tone: StatusTone;
   explanation: string[];
+  /** Draft month still running: judged on progress so far (to as_of). */
+  in_progress?: boolean;
+  as_of?: string | null;
+  elapsed_working_days?: number;
+  total_working_days?: number;
+  expected_so_far?: number;
+  credited_so_far?: number;
 }
 
 export interface CalendarDay {
@@ -157,6 +164,8 @@ export interface ReportResponse {
   lifecycle: string;
   practice?: boolean;
   payroll_start?: string | null;
+  in_progress?: boolean;
+  as_of?: string | null;
   rows: ReportRow[];
   totals: {
     staff_count: number;

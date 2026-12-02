@@ -219,7 +219,10 @@ export default function PayrollSetupPage() {
             <span>
               Suggested: <span className="font-semibold text-foreground">{num(cal.suggested_required)}</span>
               {" "}= {cal.days_in_month} days − {cal.weekly_offs} {cal.weekly_off_names.join("/") || "weekly off"}
-              {cal.weekly_offs === 1 ? "" : "s"} − {cal.holidays} holiday{cal.holidays === 1 ? "" : "s"}
+              {cal.weekly_offs === 1 ? "" : "s"}
+              {cal.holidays > 0 && (
+                <> · {cal.holidays} paid holiday{cal.holidays === 1 ? "" : "s"} counted automatically</>
+              )}
             </span>
             {canEdit && !locked && Number(required) !== cal.suggested_required && (
               <Button size="xs" variant="outline" onClick={() => edit({ required: String(cal.suggested_required) })}>

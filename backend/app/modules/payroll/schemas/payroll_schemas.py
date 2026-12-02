@@ -122,6 +122,13 @@ class ReportRow(BaseModel):
     status_label: str = ""
     status_tone: str = "muted"  # good | warn | danger | muted
     explanation: list[str] = []
+    # A draft month still running is judged on progress so far (to as_of).
+    in_progress: bool = False
+    as_of: date | None = None
+    elapsed_working_days: int = 0
+    total_working_days: int = 0
+    expected_so_far: float = 0.0
+    credited_so_far: float = 0.0
 
 
 class ReportTotals(BaseModel):
@@ -138,6 +145,8 @@ class ReportResponse(BaseModel):
     lifecycle: str  # OPEN (preview) | CLOSED | LOCKED | NOT_SET
     practice: bool = False
     payroll_start: str | None = None
+    in_progress: bool = False
+    as_of: date | None = None
     rows: list[ReportRow]
     totals: ReportTotals
 
