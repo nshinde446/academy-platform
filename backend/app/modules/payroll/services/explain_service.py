@@ -66,7 +66,9 @@ def status(row: dict) -> tuple[str, str]:
     required = float(row.get("effective_required") or row["required_days"])
     net = float(row["net_days"])
     present = float(row["present_days"])
-    if required <= 0 and present == 0:
+    # No required days means the month isn't set up yet: every worked day would
+    # otherwise read as "extra, banked", which is misleading.
+    if required <= 0:
         return NO_SETUP, "Month not set up"
     if present == 0 and float(row["paid_leave_days"]) == 0:
         return NO_ATTENDANCE, "No attendance recorded"
@@ -94,6 +96,13 @@ def explain(row: dict, year: int, month: int) -> list[str]:
     b_in = float(row["balance_in"])
     b_out = float(row["balance_out"])
     unpaid = float(row["uncovered_days"])
+
+    if effective <= 0:
+        return [
+            "This month is not set up yet, so there is nothing to compare "
+            "attendance against. Set the required days in Month Setup.",
+            f"Worked so far: {days(present)}.",
+        ]
 
     lines: list[str] = []
     req = f"Required: {days(required)}"
