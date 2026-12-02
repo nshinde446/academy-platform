@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import calendar
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date
 
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -296,6 +296,12 @@ async def remove_holiday(
 # A staff member below this share of the required days is flagged as "is the
 # attendance synced?" before closing.
 _LOW_ATTENDANCE_SHARE = 0.25
+# Mid-month low-attendance check waits for a few working days of data.
+_LOW_ATTENDANCE_MIN_ELAPSED = 3
+
+
+def _shown(names: list[str]) -> str:
+    return ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
 
 
 async def _staff_names(session: AsyncSession, branch_id: uuid.UUID) -> dict:
@@ -324,9 +330,11 @@ async def checks(
     def add(level: str, code: str, message: str) -> None:
         items.append({"level": level, "code": code, "message": message})
 
+    from app.modules.payroll.services import report_service
+
     s = await _get(session, branch_id, year, month)
     start = await config_service.start_month(session)
-    today = today or datetime.now(timezone.utc).date()
+    today = today or await report_service.local_today(session, branch_id)
     total = calendar.monthrange(year, month)[1]
     label = explain_service.month_label(year, month)
 
@@ -369,16 +377,30 @@ async def checks(
             add("error", "no_attendance",
                 "No attendance at all is recorded for this month. Check the "
                 "biometric sync before finalising.")
+        elif req > 0 and report_service.month_running(s.lifecycle, year, month, today):
+            # Mid-month, compare with the days expected so far, not the whole
+            # month (on 2 Dec everyone is "under a quarter of 27").
+            p = await report_service._progress(session, branch_id, year, month, today)
+            if p["elapsed"] >= _LOW_ATTENDANCE_MIN_ELAPSED:
+                for c in comps:
+                    expected, counted = report_service.progress_counts(
+                        c.effective_required or req, p, c.day_credits
+                    )
+                    if expected > 0 and counted < expected * _LOW_ATTENDANCE_SHARE:
+                        low.append(names.get(c.staff_id, "?"))
+            if low:
+                add("warning", "low_attendance",
+                    f"{len(low)} staff worked under a quarter of the days expected "
+                    f"so far ({_shown(low)}). Is their attendance synced?")
         elif req > 0:
             low = [
                 names.get(c.staff_id, "?") for c in comps
                 if c.present_days + c.paid_leave_days < req * _LOW_ATTENDANCE_SHARE
             ]
             if low:
-                shown = ", ".join(low[:5]) + (f" and {len(low) - 5} more" if len(low) > 5 else "")
                 add("warning", "low_attendance",
                     f"{len(low)} staff worked under a quarter of the required days "
-                    f"({shown}). Is their attendance synced?")
+                    f"({_shown(low)}). Is their attendance synced?")
 
         pending = len((await session.execute(
             select(ExtraDayRequest.id).where(
