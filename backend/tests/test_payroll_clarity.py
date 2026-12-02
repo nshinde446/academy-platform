@@ -309,3 +309,44 @@ def test_payslip_html_has_figures_and_explanation():
     assert "Draft" in html
     assert "2 days short, owes 2 days" in html
     assert "Worked: 24 days." in html
+
+
+# ── progress counts stop at as_of; mid-month low-attendance check ───────────
+
+async def test_todays_punches_do_not_count_toward_progress(db_session, seed_data):
+    """Expected runs to yesterday, so today's punch must not make everyone
+    look a day ahead (prod 2 Dec: all staff read "Ahead by 1 day")."""
+    await _off_day(db_session)
+    s = await _staff(db_session, "91000")
+    await _month(db_session, 2026, 12, 27)
+    await _present(db_session, s, 2026, 12, 7)       # 1–7 Dec, today = 7 Dec
+    db_session.add(StaffDailyAttendance(
+        branch_id=BR, staff_id=s.id, attendance_date=date(2026, 12, 8),
+        day_status="HALF_DAY", signoff="COMPLETE", source="BIOMETRIC",
+    ))
+    await db_session.flush()
+    rep = await report_service.monthly_report(
+        db_session, branch_id=BR, year=2026, month=12, today=date(2026, 12, 8),
+    )
+    r = rep["rows"][0]
+    # As of 7 Dec: Tue 1–Sat 5 + Mon 7 = 6 working days expected; Sun 6 punch
+    # still counts as worked, the 8 Dec half day (today) does not.
+    assert r["expected_so_far"] == 6.0
+    assert r["credited_so_far"] == 7.0
+    assert r["present_days"] == 7.5                  # whole-month figure untouched
+
+
+async def test_checks_low_attendance_uses_progress_mid_month(db_session, seed_data):
+    a = await _staff(db_session, "91000", "Abhishek")
+    b = await _staff(db_session, "91001", "Bina")
+    await _month(db_session, 2026, 12, 27)
+    await _present(db_session, a, 2026, 12, 5)        # keeping up
+    # Bina: nothing. On 2 Dec (1 working day gone) nobody is flagged yet.
+    early = await month_service.checks(db_session, BR, 2026, 12, today=date(2026, 12, 2))
+    assert early["low_attendance"] == 0
+    # By 7 Dec (5 working days gone) only Bina is under a quarter of expected.
+    res = await month_service.checks(db_session, BR, 2026, 12, today=date(2026, 12, 7))
+    low = next(i for i in res["items"] if i["code"] == "low_attendance")
+    assert res["low_attendance"] == 1
+    assert "Bina" in low["message"] and "Abhishek" not in low["message"]
+    assert "expected so far" in low["message"]
