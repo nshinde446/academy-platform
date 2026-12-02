@@ -31,6 +31,7 @@ interface Props {
 export function StaffManualMarkDialog({ branchId, day, staff, onClose }: Props) {
   const [inTime, setInTime] = useState(staff.in_time?.slice(0, 5) ?? "");
   const [outTime, setOutTime] = useState(staff.out_time?.slice(0, 5) ?? "");
+  const [reason, setReason] = useState(staff.manual_reason ?? "");
   const [error, setError] = useState("");
   const toast = useToast();
   const mutation = useStaffManualMark(branchId);
@@ -45,12 +46,17 @@ export function StaffManualMarkDialog({ branchId, day, staff, onClose }: Props) 
       setError("Out Time must be after In Time.");
       return;
     }
+    if (reason.trim().length < 3) {
+      setError("Give a reason (e.g. device failure, forgot to punch).");
+      return;
+    }
     try {
       await mutation.mutateAsync({
         staff_id: staff.staff_id,
         day,
         in_time: inTime,
         out_time: outTime || null,
+        reason: reason.trim(),
       });
       toast.success(`Attendance marked for ${staff.name}.`);
       onClose();
@@ -92,6 +98,19 @@ export function StaffManualMarkDialog({ branchId, day, staff, onClose }: Props) 
                 onChange={(e) => setOutTime(e.target.value)}
               />
             </div>
+          </div>
+          <div className="flex flex-col gap-1">
+            <Label htmlFor="sm-reason">Reason</Label>
+            <Input
+              id="sm-reason"
+              required
+              placeholder="Device failure / forgot to punch"
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+            />
+            <span className="text-xs text-muted-foreground">
+              Saved with your name. The late fine is recalculated from these times.
+            </span>
           </div>
           {error && <p className="text-sm text-destructive">{error}</p>}
           <div className="mt-2 flex justify-end gap-2">

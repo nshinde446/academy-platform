@@ -50,6 +50,7 @@ export function EditStaffDialog({
     shift_start: staff?.shift_start ?? "",
     shift_end: staff?.shift_end ?? "",
     weekly_off_days: staff?.weekly_off_days ?? "",
+    staff_type: staff?.staff_type ?? "NON_TEACHING",
   }));
   const [error, setError] = useState("");
 
@@ -136,6 +137,25 @@ export function EditStaffDialog({
                 onChange={(e) => set("designation", e.target.value)}
               />
             </div>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="e_staff_type">Staff type</Label>
+            <select
+              id="e_staff_type"
+              value={form.staff_type ?? "NON_TEACHING"}
+              onChange={(e) =>
+                set("staff_type", e.target.value as StaffUpdate["staff_type"])
+              }
+              className="h-9 rounded-md border border-input bg-background px-3 text-sm"
+            >
+              <option value="TEACHING">
+                Teaching — late fine judged on first lecture
+              </option>
+              <option value="NON_TEACHING">
+                Non-teaching — late fine judged on shift start
+              </option>
+            </select>
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">

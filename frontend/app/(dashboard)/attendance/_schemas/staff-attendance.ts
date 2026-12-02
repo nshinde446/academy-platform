@@ -16,6 +16,16 @@ export interface StaffDayRegisterRow {
   entry_type: string | null;
   marked_by: string | null;
   marked_at: string | null;
+  manual_reason?: string | null;
+  // Attendance policy (Staff Attendance & Late Fine FRS).
+  staff_type?: "TEACHING" | "NON_TEACHING";
+  shift_start?: string | null;
+  shift_end?: string | null;
+  reference_kind?: "LECTURE" | "SHIFT" | null;
+  reference?: string | null;
+  late_minutes?: number;
+  fine?: number;
+  flags?: string[];
 }
 
 // Manager hand-enters a staff In Time (and optionally Out Time) when the device
@@ -25,4 +35,6 @@ export interface StaffManualMarkRequest {
   day: string;
   in_time: string;
   out_time: string | null;
+  /** Mandatory (FRS §4.1): why the punch is being added by hand. */
+  reason: string;
 }

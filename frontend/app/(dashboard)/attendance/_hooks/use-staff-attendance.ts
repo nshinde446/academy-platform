@@ -61,6 +61,8 @@ export function useStaffManualMark(branchId: string | undefined) {
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: staffAttendanceKeys.all });
+      // Exceptions / calendar / fine figures read the same day rows.
+      qc.invalidateQueries({ queryKey: ["staff-policy"] });
     },
   });
 }

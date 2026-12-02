@@ -107,3 +107,9 @@ class Staff(BaseModel):
     shift_end: Mapped[str | None] = mapped_column(String(5), nullable=True)
     # CSV of Python weekday ints that are weekly-offs (Mon=0 … Sun=6), e.g. "6".
     weekly_off_days: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # TEACHING (fined against the first lecture of the day) or NON_TEACHING
+    # (fined against the shift start). Backfilled by migration 0076 from
+    # linked_teacher_id / the teachers department; editable per staff.
+    staff_type: Mapped[str] = mapped_column(
+        String(20), nullable=False, server_default="NON_TEACHING", default="NON_TEACHING"
+    )

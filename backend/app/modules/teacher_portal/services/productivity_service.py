@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.attendance.models.attendance_models import StaffDailyAttendance
 from app.modules.attendance.services import daily_service, staff_faculty_service as faculty
-from app.modules.attendance.services import staff_late_fine_service as lf
+from app.modules.attendance.services import staff_policy_service as policy
 from app.modules.attendance.time_utils import day_bounds, get_tz
 from app.modules.staff.models.staff_models import Staff
 
@@ -91,6 +91,8 @@ async def _attendance(
     session: AsyncSession, s: Staff, start: date, end: date,
 ) -> tuple[int, int, int, int]:
     """(present_days, absent_days, late_count, late_minutes) over [start, end]."""
+    tz_name = await daily_service.branch_timezone(session, s.branch_id)
+    slabs = await policy.load_slabs(session)
     rows = {
         r.attendance_date: r for r in (await session.execute(
             select(StaffDailyAttendance).where(
@@ -108,11 +110,8 @@ async def _attendance(
             present += 1
         elif r.day_status == "ABSENT":
             absent += 1
-        first_in = r.first_in
-        if first_in is not None:
-            if first_in.tzinfo is None:
-                first_in = first_in.replace(tzinfo=timezone.utc)
-            lm = lf.late_minutes(lf.start_for_day(r.attendance_date, s), first_in)
+        if r.first_in is not None:
+            lm = policy.day_figures(r, s, tz_name, slabs)["late_minutes"]
             if lm > 0:
                 late_count += 1
                 late_min += lm

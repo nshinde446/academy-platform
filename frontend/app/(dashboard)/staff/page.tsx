@@ -118,6 +118,20 @@ export default function StaffPage() {
             <Button
               variant="secondary"
               size="sm"
+              render={<Link href="/staff/shifts" />}
+            >
+              Shifts
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              render={<Link href="/staff/exceptions" />}
+            >
+              Exceptions
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
               render={<Link href="/staff/late-fine" />}
             >
               Late Fine

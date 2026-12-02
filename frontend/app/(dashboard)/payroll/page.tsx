@@ -227,7 +227,10 @@ export default function PayrollReportPage() {
                       >
                         {r.name}
                       </Link>
-                      <div className="text-xs text-muted-foreground">{r.department}</div>
+                      <div className="text-xs text-muted-foreground">
+                        {r.department}
+                        {r.staff_type ? ` · ${r.staff_type === "TEACHING" ? "Teaching" : "Non-teaching"}` : ""}
+                      </div>
                     </TableCell>
                     <TableCell>
                       <StatusBadge tone={r.status_tone} label={r.status_label} />
@@ -237,6 +240,14 @@ export default function PayrollReportPage() {
                       {num(r.present_days)}
                       {r.half_days > 0 && (
                         <span className="ml-1 text-xs text-muted-foreground">({r.half_days}½)</span>
+                      )}
+                      {(r.comp_off_days ?? 0) > 0 && (
+                        <span
+                          className="block text-[11px] text-muted-foreground"
+                          title="Days worked on a weekly off or holiday — counted as worked, so they bank as extra days."
+                        >
+                          incl. {num(r.comp_off_days ?? 0)} comp-off
+                        </span>
                       )}
                     </TableCell>
                     <TableCell className="text-right">{num(r.paid_leave_days)}</TableCell>
@@ -256,6 +267,11 @@ export default function PayrollReportPage() {
                     </TableCell>
                     <TableCell className="text-right">
                       {r.late_fine_total > 0 ? `₹${num(r.late_fine_total)}` : "—"}
+                      {(r.late_days ?? 0) > 0 && (
+                        <span className="block text-[11px] text-muted-foreground">
+                          {r.late_days} late day{r.late_days === 1 ? "" : "s"}
+                        </span>
+                      )}
                     </TableCell>
                   </TableRow>
                   {expanded && (

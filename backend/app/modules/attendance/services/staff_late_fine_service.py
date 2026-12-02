@@ -128,34 +128,49 @@ async def generate(
         ).order_by(StaffDailyAttendance.attendance_date)
     )).scalars().all()
 
+    from app.modules.attendance.services import staff_policy_service as policy
+
+    pol = await policy.get_policy(session, branch_id)
     rows: list[dict] = []
+    any_evaluated = False
     for d in days:
         in_utc = d.first_in
         if in_utc is not None and in_utc.tzinfo is None:
             in_utc = in_utc.replace(tzinfo=timezone.utc)  # stored UTC; SQLite drops tzinfo
         in_local = in_utc.astimezone(tz) if in_utc else None
-        day_start = start_for_day(d.attendance_date, staff)
-        mins = late_minutes(day_start, in_local)
-        fine, slab = fine_for(mins, slabs)
+        fig = policy.day_figures(d, staff, tz_name, slabs)
+        any_evaluated = any_evaluated or fig["evaluated"]
+        mins, fine = fig["late_minutes"], fig["fine"]
+        if fig["evaluated"]:
+            _, slab = fine_for(mins, slabs) if pol.fine_mode == "slab" else (0, None)
+            color = slab.color_hex if slab else ("#FF6B6B" if mins > 0 else None)
+        else:
+            _, slab = fine_for(mins, slabs)
+            color = slab.color_hex if slab else None
         rows.append({
             "date": d.attendance_date.strftime("%d-%m-%Y"),
-            "start": day_start,
+            "start": fig["reference"] or "—",
             "in": _fmt_in(in_local),
             "late_in": _hhmm(mins),
             "late_minutes": mins,
             "fine": fine,
-            "color": slab.color_hex if slab else None,
+            "color": color,
+            "basis": _BASIS.get(fig["reference_kind"], "—"),
+            "flags": ", ".join(policy.FLAG_LABELS[f] for f in fig["flags"]),
         })
 
-    total = round(sum(r["fine"] for r in rows), 2)
+    total = policy.cap_monthly(sum(r["fine"] for r in rows), pol)
     name = f"{staff.first_name} {staff.last_name}".strip()
     period = f"{start.strftime('%d-%m-%Y')} to {end.strftime('%d-%m-%Y')}"
     base = f"LateFine_{staff.emp_code}_{start.isoformat()}_to_{end.isoformat()}"
     brand = get_settings().ACADEMY_BRAND_NAME
     gen = ex.generated_stamp(tz_name)
-    note_heading, note_lines = _fine_note(slabs)
+    note_heading, note_lines = (
+        _policy_note(pol) if any_evaluated and pol.fine_mode == "fixed" else _fine_note(slabs)
+    )
     report = {
         "brand": brand, "emp_code": staff.emp_code, "name": name,
+        "staff_type": "Teaching" if staff.staff_type == "TEACHING" else "Non-Teaching",
         "period": period, "rows": rows, "total": total,
         "note_heading": note_heading, "note_lines": note_lines,
     }
@@ -167,8 +182,10 @@ async def generate(
 
 # ── Renderers ────────────────────────────────────────────────────────────────
 
-_HEADERS = ["Date", "First Lecture Start Time", "IN Time", "Late IN",
-            "Late Minutes", "Fine Amount"]
+_HEADERS = ["Date", "Reference Time", "IN Time", "Late IN",
+            "Late Minutes", "Fine Amount", "Judged Against", "Flags"]
+
+_BASIS = {"LECTURE": "First lecture", "SHIFT": "Shift start"}
 
 # The fine-slab note printed below the table (like the Faculty Report policy
 # note). Built from the live slabs so it always matches what is actually charged.
@@ -190,6 +207,22 @@ def _fine_note(slabs: list[LateFineSlab]) -> tuple[str, list[str]]:
             else f"{s.min_minutes} to {s.max_minutes} min"
         )
         lines.append(f"{rng} = Rs {s.fine_amount:g}")
+    return _FINE_NOTE_HEADING, lines
+
+
+def _policy_note(pol) -> tuple[str, list[str]]:
+    """Note for the FRS fixed-fine policy: teachers vs first lecture,
+    non-teaching vs shift start, the amount and grace."""
+    lines = [
+        "Teachers are judged on their first lecture of the day; non-teaching "
+        "staff on that day's shift start.",
+        f"Late (even by 1 minute after {pol.grace_minutes} min grace) = fixed "
+        f"fine Rs {pol.fixed_fine_amount:g} per late day.",
+        "Weekly off / holiday work = Comp-Off (no fine). Short hours are "
+        "mentioned only (no fine).",
+    ]
+    if pol.monthly_fine_cap is not None:
+        lines.append(f"Monthly fine capped at Rs {pol.monthly_fine_cap:g}.")
     return _FINE_NOTE_HEADING, lines
 
 
@@ -215,18 +248,21 @@ def _html(r: dict, gen: str) -> str:
         + (f" style='background:{row['color']}'" if row["color"] else "")
         + f">{row['late_minutes']}</td>"
         f"<td class='c'>{int(row['fine'])}</td>"
+        f"<td class='c'>{ex._esc(row.get('basis', ''))}</td>"
+        f"<td>{ex._esc(row.get('flags', ''))}</td>"
         "</tr>"
         for row in r["rows"]
     )
     empty = "" if r["rows"] else "<p class='sub'>No attendance data for this selection.</p>"
     total_row = (
         f"<tr><td colspan='5' style='text-align:right;font-weight:bold'>Total Fine</td>"
-        f"<td class='c' style='font-weight:bold'>{int(r['total'])}</td></tr>"
+        f"<td class='c' style='font-weight:bold'>{int(r['total'])}</td><td colspan='2'></td></tr>"
         if r["rows"] else ""
     )
     doc = (
         f"<h1>{ex._esc(r['brand'])} — Staff Late Fine Report</h1>"
-        f"<p class='sub'>Empcode: {ex._esc(r['emp_code'])} · {ex._esc(r['name'])} · {ex._esc(r['period'])}</p>"
+        f"<p class='sub'>Empcode: {ex._esc(r['emp_code'])} · {ex._esc(r['name'])} · "
+        f"{ex._esc(r.get('staff_type', ''))} · {ex._esc(r['period'])}</p>"
         f"<table><tr>{ths}</tr>{body}{total_row}</table>{empty}{_note_html(r)}"
     )
     return ex._doc(doc, gen)
@@ -243,7 +279,7 @@ def _xlsx(r: dict) -> bytes:
     ws["A1"].font = Font(bold=True, size=14)
     ws["A2"] = "Staff Late Fine Report"
     ws["A2"].font = Font(bold=True, size=12)
-    ws["A3"] = f"Empcode: {r['emp_code']} · {r['name']}"
+    ws["A3"] = f"Empcode: {r['emp_code']} · {r['name']} · {r.get('staff_type', '')}"
     ws["A4"] = r["period"]
 
     head = 6
@@ -259,6 +295,8 @@ def _xlsx(r: dict) -> bytes:
             hexval = row["color"].lstrip("#").upper()
             cell.fill = PatternFill("solid", fgColor=hexval)
         ws.cell(row=i, column=6, value=int(row["fine"]))
+        ws.cell(row=i, column=7, value=row.get("basis", ""))
+        ws.cell(row=i, column=8, value=row.get("flags", ""))
     if r["rows"]:
         tr = head + 1 + len(r["rows"])
         ws.cell(row=tr, column=4, value="Total Fine").font = Font(bold=True)
@@ -275,7 +313,7 @@ def _xlsx(r: dict) -> bytes:
         for i, ln in enumerate(r["note_lines"], start=1):
             ws.cell(row=nr + i, column=1, value=ln)
 
-    for c, w in enumerate((12, 22, 10, 10, 14, 14), start=1):
+    for c, w in enumerate((12, 16, 10, 10, 14, 14, 16, 30), start=1):
         from openpyxl.utils import get_column_letter
         ws.column_dimensions[get_column_letter(c)].width = w
     return ex._xlsx_bytes(wb)

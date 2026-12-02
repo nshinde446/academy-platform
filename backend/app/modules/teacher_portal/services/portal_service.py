@@ -23,6 +23,7 @@ from app.modules.attendance.models.attendance_models import StaffDailyAttendance
 from app.modules.attendance.services import daily_service
 from app.modules.attendance.services import staff_faculty_service as fac
 from app.modules.attendance.services import staff_late_fine_service as lf
+from app.modules.attendance.services import staff_policy_service as policy
 from app.modules.attendance.time_utils import get_tz
 from app.modules.academic.models.academic_models import Subject
 from app.modules.batch.models.batch_models import Batch
@@ -200,15 +201,18 @@ async def day(session: AsyncSession, staff_id: uuid.UUID, day_: date) -> dict:
             out_utc = out_utc.replace(tzinfo=timezone.utc)
         out_local = out_utc.astimezone(tz)
 
-    start_hhmm = lf.start_for_day(day_, s)
+    # The attendance policy (FRS): teachers are judged on their first lecture of
+    # the day. Same stored figures as the staff late-fine report and payroll.
+    slabs = await policy.load_slabs(session)
+    fig = policy.day_figures(row, s, tz_name, slabs) if row is not None else None
+    start_hhmm = (fig["reference"] if fig else None) or lf.start_for_day(day_, s)
     # Late minutes only when there is an IN punch (spec: else "Not available").
-    late_minutes = lf.late_minutes(start_hhmm, in_local) if in_local else None
+    late_minutes = fig["late_minutes"] if (fig and in_local) else None
 
     fine_amount = None
     fine_visible = _fine_visible(cfg, day_, now_local)
     if late_minutes is not None:
-        slabs = await lf._load_slabs(session)
-        fine_amount, _ = lf.fine_for(late_minutes, slabs)
+        fine_amount = fig["fine"]
 
     teacher_id = s.linked_teacher_id
     lectures = (
@@ -310,7 +314,7 @@ async def attendance(
         )).all()
     }
     weekly_off = _weekly_off_set(s)
-    slabs = await lf._load_slabs(session)
+    slabs = await policy.load_slabs(session)
 
     out_rows: list[dict] = []
     summary = {"present": 0, "absent": 0, "half": 0, "late": 0,
@@ -342,10 +346,11 @@ async def attendance(
         out_local = _out_local(r, tz)
         closed = d < today or _fine_visible(cfg, d, now_local)
 
-        late_min = lf.late_minutes(lf.start_for_day(d, s), in_local) if in_local else None
+        fig = policy.day_figures(r, s, tz_name, slabs) if (r is not None and in_local) else None
+        late_min = fig["late_minutes"] if fig else None
         fine = None
         if late_min and closed:
-            fine, _ = lf.fine_for(late_min, slabs)
+            fine = fig["fine"]
 
         out_rows.append({
             "date": d.isoformat(),
@@ -408,7 +413,7 @@ async def month_summary(
             )
         )).scalars()
     }
-    slabs = await lf._load_slabs(session)
+    slabs = await policy.load_slabs(session)
 
     present = half = absent = late_count = total_late = 0
     total_fine = 0.0
@@ -426,13 +431,13 @@ async def month_summary(
             absent += 1
         in_local = _in_local(r, tz)
         if in_local:
-            lm = lf.late_minutes(lf.start_for_day(d, s), in_local)
+            fig = policy.day_figures(r, s, tz_name, slabs)
+            lm = fig["late_minutes"]
             if lm > 0:
                 late_count += 1
                 total_late += lm
                 if _fine_visible(cfg, d, now_local):
-                    fine, _ = lf.fine_for(lm, slabs)
-                    total_fine += fine
+                    total_fine += fig["fine"]
 
     return {
         "year": year, "month": month,

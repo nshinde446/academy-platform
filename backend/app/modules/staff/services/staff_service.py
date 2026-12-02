@@ -89,6 +89,7 @@ async def sync_teachers_to_staff(
             last_name=t.last_name or "",
             designation="Teacher",
             linked_teacher_id=t.id,
+            staff_type="TEACHING",
             email=t.email,
             phone=t.phone,
         )
@@ -195,6 +196,7 @@ async def _to_response(session: AsyncSession, staff: Staff) -> dict:
             "id", "branch_id", "emp_code", "title", "first_name", "last_name",
             "department_id", "designation", "linked_teacher_id", "email", "phone",
             "is_legacy_code", "shift_start", "shift_end", "weekly_off_days", "status",
+            "staff_type",
         )},
         "department_name": await _department_name(session, staff.department_id),
     }
@@ -226,6 +228,10 @@ async def create_staff(
         emp_code = await allocate_emp_code(session, data.branch_id, dept)
 
     payload = data.model_dump(exclude={"emp_code"})
+    if not payload.get("staff_type"):
+        # Teaching when linked to a teacher or in a teachers department.
+        teaching = data.linked_teacher_id is not None or "teach" in (dept.name or "").lower()
+        payload["staff_type"] = "TEACHING" if teaching else "NON_TEACHING"
     staff = await staff_repository.create(
         session, **payload, emp_code=emp_code, is_legacy_code=is_legacy
     )
@@ -262,6 +268,7 @@ async def list_staff(
                 "id", "branch_id", "emp_code", "title", "first_name", "last_name",
                 "department_id", "designation", "linked_teacher_id", "email", "phone",
                 "is_legacy_code", "shift_start", "shift_end", "weekly_off_days", "status",
+            "staff_type",
             )},
             "department_name": names.get(s.department_id),
         }
@@ -337,7 +344,10 @@ async def link_teacher(
         teacher = await teacher_repository.get_by_id(session, teacher_id)
         if not teacher or teacher.branch_id != branch_id:
             raise HTTPException(status_code=404, detail="Teacher not found")
-    staff = await staff_repository.update(session, staff, linked_teacher_id=teacher_id)
+    changes: dict = {"linked_teacher_id": teacher_id}
+    if teacher_id is not None:
+        changes["staff_type"] = "TEACHING"  # a linked teacher is teaching staff
+    staff = await staff_repository.update(session, staff, **changes)
     await audit_service.log_action(
         session,
         user_id=current_user_id,

@@ -88,13 +88,17 @@ async def manual_mark(
     in_time: str,
     out_time: str | None,
     user_id: uuid.UUID,
+    reason: str | None = None,
 ) -> StaffDailyAttendance:
     """Manager enters a staff member's attendance by hand (In Time, optional Out
-    Time) when the biometric device didn't capture it. Writes a MANUAL row
-    stamped with who made the entry and when (``override_by`` / ``override_at``),
-    so the audit tag can show "Manually Marked by: …". A later punch sync won't
-    overwrite a MANUAL row (rebuild is MANUAL-safe)."""
+    Time) when the biometric device didn't capture it (FRS §4.1 / T11). Writes a
+    MANUAL row stamped with who made the entry, when, and why (``override_by`` /
+    ``override_at`` / ``manual_reason``), then judges it with the same policy
+    engine as a punched day — so the fine is recalculated and the day carries
+    the Manual Punch flag. A later punch sync won't overwrite a MANUAL row."""
     from fastapi import HTTPException, status as http_status
+
+    from app.modules.attendance.services import staff_policy_service as policy
 
     staff = (await session.execute(
         select(Staff).where(
@@ -105,7 +109,6 @@ async def manual_mark(
     if staff is None:
         raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail="Staff not found")
 
-    settings = get_settings()
     tz_name = await branch_timezone(session, branch_id)
     in_t = _parse_hhmm(in_time, "")
     first_in = local_time_on(day, tz_name, in_t.hour, in_t.minute)
@@ -119,22 +122,6 @@ async def manual_mark(
                 detail="Out time must be after in time",
             )
 
-    # Status + work, same shift-based rule as a punch-derived row.
-    shift_t = _parse_hhmm(staff.shift_start, settings.STAFF_SHIFT_START)
-    shift_start = local_time_on(day, tz_name, shift_t.hour, shift_t.minute)
-    grace = timedelta(minutes=settings.ATTENDANCE_GRACE_PERIOD_MINUTES)
-    late = first_in.replace(second=0, microsecond=0) > (shift_start + grace).replace(second=0, microsecond=0)
-    if last_out is not None:
-        work_minutes = max(0, int((last_out - first_in).total_seconds() // 60))
-        signoff = "COMPLETE"
-    else:
-        work_minutes = 0
-        signoff = "MISSING"
-    if signoff == "COMPLETE" and work_minutes < settings.STAFF_HALF_DAY_MINUTES:
-        day_status = "HALF_DAY"
-    else:
-        day_status = "LATE" if late else "PRESENT"
-
     now = datetime.now(timezone.utc)
     row = await _get_row(session, staff_id, day)
     if row is None:
@@ -144,14 +131,20 @@ async def manual_mark(
         session.add(row)
     row.first_in = first_in
     row.last_out = last_out
-    row.day_status = day_status
-    row.signoff = signoff
     row.source = "MANUAL"
-    row.work_minutes = work_minutes
     row.override_by = user_id
     row.override_at = now
+    row.manual_reason = (reason or "").strip() or None
     row.is_deleted = False
-    await session.flush()
+    # Placeholder until the engine judges the day below (the context load can
+    # autoflush the new row, and day_status is NOT NULL).
+    row.day_status = row.day_status or "PRESENT"
+
+    ctx = await policy.PolicyContext.load(
+        session, branch_id=branch_id, staff=[staff], start=day, end=day,
+        tz_name=tz_name, with_punches=False,
+    )
+    await policy.rebuild_day(session, ctx, staff, day, row)
     return row
 
 
@@ -175,82 +168,6 @@ async def _punches_for_day(
     )).scalars().all())
 
 
-async def _is_holiday(session: AsyncSession, branch_id: uuid.UUID, day: date) -> bool:
-    return (await session.execute(
-        select(Holiday.id).where(
-            Holiday.branch_id == branch_id,
-            Holiday.holiday_date == day,
-            Holiday.is_deleted == False,  # noqa: E712
-        ).limit(1)
-    )).scalar_one_or_none() is not None
-
-
-def _classify(
-    punches: list[StaffRawPunchLog],
-    *,
-    day: date,
-    tz_name: str,
-    staff: Staff | None,
-    is_holiday: bool,
-) -> dict:
-    """-> dict of StaffDailyAttendance field values."""
-    settings = get_settings()
-    weekly_off = _weekly_off_set(
-        staff.weekly_off_days if staff else None, settings.STAFF_WEEKLY_OFF_DAYS
-    )
-
-    if not punches:
-        if is_holiday:
-            status = "HOLIDAY"
-        elif day.weekday() in weekly_off:
-            status = "WO"
-        else:
-            status = "ABSENT"
-        return {
-            "first_in": None, "last_out": None, "day_status": status,
-            "signoff": "NA", "source": "SYSTEM",
-            "work_minutes": 0, "ot_minutes": 0, "break_minutes": 0,
-        }
-
-    grace = timedelta(minutes=settings.ATTENDANCE_GRACE_PERIOD_MINUTES)
-    shift_start_t = _parse_hhmm(staff.shift_start if staff else None, settings.STAFF_SHIFT_START)
-    shift_end_t = _parse_hhmm(staff.shift_end if staff else None, settings.STAFF_SHIFT_END)
-    shift_start = local_time_on(day, tz_name, shift_start_t.hour, shift_start_t.minute)
-    shift_end = local_time_on(day, tz_name, shift_end_t.hour, shift_end_t.minute)
-
-    first_in = punches[0].punch_timestamp
-    if first_in.tzinfo is None:
-        first_in = first_in.replace(tzinfo=timezone.utc)
-
-    if len(punches) > 1:
-        last_out = punches[-1].punch_timestamp
-        if last_out.tzinfo is None:
-            last_out = last_out.replace(tzinfo=timezone.utc)
-        signoff = "COMPLETE"
-        work_minutes = max(0, int((last_out - first_in).total_seconds() // 60))
-        ot_minutes = max(0, int((last_out - shift_end).total_seconds() // 60))
-    else:
-        last_out = None  # punched in, never out
-        signoff = "MISSING"
-        work_minutes = 0
-        ot_minutes = 0
-
-    late = first_in > shift_start + grace
-    half_day = signoff == "COMPLETE" and work_minutes < settings.STAFF_HALF_DAY_MINUTES
-    if half_day:
-        day_status = "HALF_DAY"
-    elif late:
-        day_status = "LATE"
-    else:
-        day_status = "PRESENT"
-
-    return {
-        "first_in": first_in, "last_out": last_out, "day_status": day_status,
-        "signoff": signoff, "source": "BIOMETRIC",
-        "work_minutes": work_minutes, "ot_minutes": ot_minutes, "break_minutes": 0,
-    }
-
-
 async def rebuild_daily(
     session: AsyncSession,
     *,
@@ -258,36 +175,23 @@ async def rebuild_daily(
     branch_id: uuid.UUID,
     day: date,
     tz_name: str | None = None,
-) -> StaffDailyAttendance:
-    """Recompute a staff member's day row from punches. Idempotent; MANUAL-safe."""
+) -> StaffDailyAttendance | None:
+    """Recompute a staff member's day row from punches through the policy
+    engine (shift / first-lecture reference, flags, fine). Idempotent. A MANUAL
+    row keeps its hand-entered times but is re-judged."""
+    from app.modules.attendance.services import staff_policy_service as policy
+
     tz_name = tz_name or await branch_timezone(session, branch_id)
-
-    existing = await _get_row(session, staff_id, day)
-    if existing is not None and existing.source == "MANUAL":
-        return existing  # human edit wins
-
     staff = (await session.execute(
         select(Staff).where(Staff.id == staff_id)
     )).scalar_one_or_none()
-
-    start, end = day_bounds(day, tz_name)
-    punches = await _punches_for_day(session, staff_id, branch_id, start, end)
-    is_holiday = await _is_holiday(session, branch_id, day)
-    fields = _classify(
-        punches, day=day, tz_name=tz_name, staff=staff, is_holiday=is_holiday
+    if staff is None:
+        return None
+    existing = await _get_row(session, staff_id, day)
+    ctx = await policy.PolicyContext.load(
+        session, branch_id=branch_id, staff=[staff], start=day, end=day, tz_name=tz_name,
     )
-
-    if existing is None:
-        existing = StaffDailyAttendance(
-            staff_id=staff_id, branch_id=branch_id, attendance_date=day
-        )
-        session.add(existing)
-
-    for key, value in fields.items():
-        setattr(existing, key, value)
-    existing.is_deleted = False
-    await session.flush()
-    return existing
+    return await policy.rebuild_day(session, ctx, staff, day, existing)
 
 
 async def rebuild(
@@ -376,11 +280,23 @@ async def day_register(
             dt = dt.replace(tzinfo=timezone.utc)
         return dt.astimezone(tz).strftime("%H:%M")
 
+    from app.modules.attendance.services import staff_policy_service as policy
+
+    ctx = await policy.PolicyContext.load(
+        session, branch_id=branch_id, staff=staff, start=day, end=day,
+        tz_name=tz_name, with_punches=False,
+    )
+
     out: list[dict] = []
     for s in staff:
         r = by_staff.get(s.id)
+        shift = ctx.shift_for(s, day)
+        fig = policy.day_figures(r, s, tz_name, ctx.slabs) if r is not None else None
         if r is None:
-            status = "WO" if day.weekday() in _weekly_off_days(s) else "ABSENT"
+            if day in ctx.holidays:
+                status = "HOLIDAY"
+            else:
+                status = "WO" if shift.is_off else "ABSENT"
         else:
             status = r.day_status
         out.append({
@@ -401,6 +317,15 @@ async def day_register(
                 else None
             ),
             "marked_at": (fmt_t(r.override_at) if r and r.source == "MANUAL" else None),
+            "manual_reason": (r.manual_reason if r and r.source == "MANUAL" else None),
+            "staff_type": s.staff_type or policy.NON_TEACHING,
+            "shift_start": (r.shift_start_applied if r and r.evaluated_at else shift.start),
+            "shift_end": (r.shift_end_applied if r and r.evaluated_at else shift.end),
+            "reference_kind": fig["reference_kind"] if fig else None,
+            "reference": fig["reference"] if fig else None,
+            "late_minutes": fig["late_minutes"] if fig else 0,
+            "fine": fig["fine"] if fig else 0.0,
+            "flags": fig["flags"] if fig else [],
         })
     return out
 

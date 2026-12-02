@@ -14,18 +14,13 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.attendance.models.attendance_models import (
-    LateFineSlab,
-    StaffDailyAttendance,
-)
+from app.modules.attendance.models.attendance_models import StaffDailyAttendance
 from app.modules.attendance.services import daily_service
-from app.modules.attendance.services import staff_late_fine_service as lf
-from app.modules.attendance.time_utils import get_tz
 from app.modules.payroll.models.payroll_models import (
     ExtraDayRequest,
     PayrollMonthHoliday,
@@ -69,6 +64,12 @@ class MonthComputation:
     uncovered_days: float = 0.0
     balance_out: float = 0.0
     late_fine_total: float = 0.0
+    # Attendance-policy figures (FRS): staff type, late days, comp-off days
+    # worked (weekly off / holiday) and per-flag day counts.
+    staff_type: str = "NON_TEACHING"
+    late_days: int = 0
+    comp_off_days: float = 0.0
+    flag_counts: dict = field(default_factory=dict)
     missing_settings: bool = False
     worked_dates: set[date] = field(default_factory=set)
 
@@ -133,33 +134,49 @@ async def _approved_makeup(
     return float(sum(float(r) for r in rows))
 
 
-async def _late_fine_total(
+def required_for(settings: PayrollMonthSettings | None, staff: Staff) -> float:
+    """The month's required days for this staff member: the per-type target
+    (teaching / non-teaching) when the month sets one, else the common target.
+    This is how payroll applies "as per designation"."""
+    if settings is None:
+        return 0.0
+    if staff.staff_type == "TEACHING" and settings.required_days_teaching is not None:
+        return float(settings.required_days_teaching)
+    if staff.staff_type != "TEACHING" and settings.required_days_non_teaching is not None:
+        return float(settings.required_days_non_teaching)
+    return float(settings.required_days)
+
+
+async def _policy_figures(
     session: AsyncSession,
     staff: Staff,
     rows: list[StaffDailyAttendance],
     branch_id: uuid.UUID,
-) -> float:
-    """Sum of the existing daily late fines over the month (§7). Reuses the exact
-    shared late-fine functions so the number matches the Staff Late Fine Report."""
-    slabs = list((await session.execute(
-        select(LateFineSlab).where(LateFineSlab.is_deleted == False)  # noqa: E712
-        .order_by(LateFineSlab.min_minutes)
-    )).scalars().all())
-    if not slabs:
-        return 0.0
-    tz = get_tz(await daily_service.branch_timezone(session, branch_id))
+) -> dict:
+    """Late fine total (capped per policy), late days, comp-off days and flag
+    counts over the month — read from the stored day evaluations, the same
+    figures the late-fine and exceptions reports show (legacy slab figures for
+    days evaluated before the policy existed)."""
+    from app.modules.attendance.services import staff_policy_service as policy
+
+    slabs = await policy.load_slabs(session)
+    pol = await policy.get_policy(session, branch_id)
+    tz_name = await daily_service.branch_timezone(session, branch_id)
     total = 0.0
+    counts: dict[str, int] = {}
     for d in rows:
-        in_utc = d.first_in
-        if in_utc is None:
+        if d.first_in is None:
             continue
-        if in_utc.tzinfo is None:
-            in_utc = in_utc.replace(tzinfo=timezone.utc)
-        in_local = in_utc.astimezone(tz)
-        mins = lf.late_minutes(lf.start_for_day(d.attendance_date, staff), in_local)
-        fine, _ = lf.fine_for(mins, slabs)
-        total += fine
-    return round(total, 2)
+        fig = policy.day_figures(d, staff, tz_name, slabs)
+        total += fig["fine"]
+        for f in fig["flags"]:
+            counts[f] = counts.get(f, 0) + 1
+    return {
+        "late_fine_total": policy.cap_monthly(total, pol),
+        "late_days": counts.get(policy.LATE, 0),
+        "comp_off_days": float(counts.get(policy.COMP_OFF, 0)),
+        "flag_counts": counts,
+    }
 
 
 def _apply_balance(
@@ -215,7 +232,7 @@ async def compute_month(
 ) -> MonthComputation:
     """The full month-end calculation for one staff member (§2). Pure — no writes."""
     settings = await _month_settings(session, branch_id, year, month)
-    required = float(settings.required_days) if settings else 0.0
+    required = required_for(settings, staff)
 
     rows = await _daily_rows(session, staff.id, branch_id, year, month)
     full = sum(1 for r in rows if r.day_status in _FULL_DAY_STATUSES)
@@ -255,7 +272,7 @@ async def compute_month(
     net = credited - effective_required
 
     mv = _apply_balance(net, balance_in, cap, allow_negative=allow_negative)
-    late_fine_total = await _late_fine_total(session, staff, rows, branch_id)
+    figs = await _policy_figures(session, staff, rows, branch_id)
 
     return MonthComputation(
         staff_id=staff.id,
@@ -277,7 +294,11 @@ async def compute_month(
         balance_used=mv["balance_used"],
         uncovered_days=mv["uncovered"],
         balance_out=mv["balance_out"],
-        late_fine_total=late_fine_total,
+        late_fine_total=figs["late_fine_total"],
+        staff_type=staff.staff_type or "NON_TEACHING",
+        late_days=figs["late_days"],
+        comp_off_days=figs["comp_off_days"],
+        flag_counts=figs["flag_counts"],
         missing_settings=settings is None,
         worked_dates=worked_dates,
     )

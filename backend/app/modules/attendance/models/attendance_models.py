@@ -7,11 +7,15 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
+    JSON,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
     Uuid,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -161,6 +165,115 @@ class StaffDailyAttendance(BaseModel):
     override_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+
+    # ── Policy evaluation (Staff Attendance & Late Fine FRS, mig 0076) ──────
+    # Stamped by ``staff_policy_service`` each time the day is (re)built, so a
+    # record carries WHY it was fined and stays frozen when a shift or lecture
+    # changes later — until an admin explicitly recalculates.
+    # ``evaluated_at`` NULL = a pre-policy row; readers fall back to the legacy
+    # slab calculation for those so history is never silently rewritten.
+    staff_type: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    shift_start_applied: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    shift_end_applied: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    min_work_minutes_applied: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # SHIFT (non-teaching) | LECTURE (teacher's first lecture) | NULL (none)
+    reference_kind: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    reference_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    late_minutes: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    fine_amount: Mapped[float] = mapped_column(
+        Numeric(10, 2), nullable=False, default=0, server_default="0"
+    )
+    # Subset of LATE / LECTURE_MISSED / SHORT_HOURS / INCOMPLETE / COMP_OFF /
+    # MANUAL_PUNCH / NO_SHIFT.
+    flags: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    manual_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    evaluated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class StaffShiftPattern(BaseModel):
+    """A staff member's regular shift for one weekday (FRS §3). Seven rows per
+    staff (Mon=0 … Sun=6), set once and editable any time. A weekly-off day
+    carries no times. ``min_work_minutes`` drives only the Short Hours flag."""
+
+    __tablename__ = "staff_shift_patterns"
+    __table_args__ = (
+        Index(
+            "uq_staff_shift_patterns_staff_weekday", "staff_id", "weekday",
+            unique=True,
+            postgresql_where=text("is_deleted = false"),
+            sqlite_where=text("is_deleted = 0"),
+        ),
+    )
+
+    staff_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("staff.id"), nullable=False)
+    branch_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("branch.id"), nullable=False)
+    weekday: Mapped[int] = mapped_column(Integer, nullable=False)  # 0=Mon … 6=Sun
+    is_weekly_off: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    shift_start: Mapped[str | None] = mapped_column(String(5), nullable=True)  # "HH:MM"
+    shift_end: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    min_work_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class StaffShiftOverride(BaseModel):
+    """A one-day shift for a single date that beats the regular pattern (FRS §3
+    "One-Day Override", scenario N10). May also turn the date into an off day."""
+
+    __tablename__ = "staff_shift_overrides"
+    __table_args__ = (
+        Index(
+            "uq_staff_shift_overrides_staff_date", "staff_id", "override_date",
+            unique=True,
+            postgresql_where=text("is_deleted = false"),
+            sqlite_where=text("is_deleted = 0"),
+        ),
+    )
+
+    staff_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("staff.id"), nullable=False)
+    branch_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("branch.id"), nullable=False)
+    override_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    is_weekly_off: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    shift_start: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    shift_end: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    min_work_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class StaffAttendancePolicy(BaseModel):
+    """Per-branch staff attendance & late-fine rules (FRS §4.1 / §7). One live
+    row per branch, created with the FRS defaults on first read. The
+    "future-ready" toggles (grace, half-day, monthly cap) ship OFF so the client
+    can switch them on without a release."""
+
+    __tablename__ = "staff_attendance_policy"
+    __table_args__ = (
+        Index(
+            "uq_staff_attendance_policy_branch", "branch_id",
+            unique=True,
+            postgresql_where=text("is_deleted = false"),
+            sqlite_where=text("is_deleted = 0"),
+        ),
+    )
+
+    branch_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("branch.id"), nullable=False)
+    # fixed = one amount per late day (FRS) | slab = the legacy minutes bands.
+    fine_mode: Mapped[str] = mapped_column(String(10), nullable=False, default="fixed")
+    fixed_fine_amount: Mapped[float] = mapped_column(Numeric(10, 2), nullable=False, default=200)
+    grace_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    half_day_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    half_day_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=240)
+    # NULL = no cap. Caps one staff member's late fine per month.
+    monthly_fine_cap: Mapped[float | None] = mapped_column(Numeric(10, 2), nullable=True)
+    # Used when a shift row has no minimum of its own; NULL = no Short Hours check.
+    default_min_work_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    comp_off_non_teaching: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # Punches closer together than this are one punch (FRS §9 duplicates).
+    duplicate_punch_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=120)
 
 
 class AttendanceRecord(BaseModel):

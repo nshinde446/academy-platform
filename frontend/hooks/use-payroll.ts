@@ -43,6 +43,9 @@ export interface MonthSettings {
   year: number;
   month: number;
   required_days: number;
+  /** Per staff-type targets; null = use required_days. */
+  required_days_teaching?: number | null;
+  required_days_non_teaching?: number | null;
   lifecycle: "OPEN" | "CLOSED" | "LOCKED" | "NOT_SET";
   notes: string | null;
   holidays: Holiday[];
@@ -73,6 +76,12 @@ export interface ReportRow {
   emp_code: string;
   name: string;
   department: string;
+  designation?: string | null;
+  /** TEACHING | NON_TEACHING — decides required days + how late was judged. */
+  staff_type?: "TEACHING" | "NON_TEACHING";
+  late_days?: number;
+  comp_off_days?: number;
+  flag_counts?: Record<string, number>;
   required_days: number;
   present_days: number;
   half_days: number;
@@ -173,6 +182,10 @@ export interface ReportResponse {
     uncovered_days: number;
     late_fine_total: number;
     needs_attention?: number;
+    late_days?: number;
+    comp_off_days?: number;
+    teaching_count?: number;
+    non_teaching_count?: number;
   };
 }
 
@@ -316,9 +329,14 @@ export function useMonths(branchId: string | undefined, year?: number) {
 export function useUpsertMonth(branchId: string | undefined) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (v: { year: number; month: number; required_days: number; notes?: string | null; reason?: string | null }) =>
+    mutationFn: async (v: {
+      year: number; month: number; required_days: number; notes?: string | null; reason?: string | null;
+      required_days_teaching?: number | null; required_days_non_teaching?: number | null;
+    }) =>
       (await apiClient.put<MonthSettings>(`/api/v1/payroll/months/${v.year}/${v.month}`, {
         required_days: v.required_days, notes: v.notes ?? null, reason: v.reason ?? null,
+        required_days_teaching: v.required_days_teaching ?? null,
+        required_days_non_teaching: v.required_days_non_teaching ?? null,
       }, { params: { branch_id: branchId } })).data,
     onSuccess: () => qc.invalidateQueries({ queryKey: payrollKeys.all }),
   });

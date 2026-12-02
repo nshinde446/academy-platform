@@ -109,6 +109,10 @@ async def _upsert_snapshot(
     row.balance_out = comp.balance_out
     row.uncovered_days = comp.uncovered_days
     row.late_fine_total = comp.late_fine_total
+    row.staff_type = comp.staff_type
+    row.late_days = comp.late_days
+    row.comp_off_days = comp.comp_off_days
+    row.flag_counts = comp.flag_counts
     row.lifecycle = lifecycle
     # A month retired by a fresh start and later re-run reuses its old row.
     row.is_deleted = False

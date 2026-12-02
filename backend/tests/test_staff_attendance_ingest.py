@@ -115,7 +115,35 @@ async def test_unknown_id_still_skipped(db_session: AsyncSession, seed_data):
     assert result.inserted == 0
 
 
+async def test_short_day_is_full_day_by_default(db_session: AsyncSession, seed_data):
+    """FRS §4.1: no half-day rule for now — a short day stays a full (paid) day
+    with only a Short Hours mention (when a minimum is configured)."""
+    staff = await _make_staff(db_session, "84")
+    events = [
+        PunchEvent(vendor_user_id="84", punch_timestamp=_utc(2026, 8, 3, 4, 30),
+                   direction="IN", device_id="biomax"),
+        PunchEvent(vendor_user_id="84", punch_timestamp=_utc(2026, 8, 3, 7, 0),
+                   direction="OUT", device_id="biomax"),
+    ]
+    result = await ingest_punches(db_session, events, BRANCH_A)
+    await daily_service.rebuild_after_ingest(
+        db_session, branch_id=BRANCH_A, affected=[],
+        affected_staff=[(a.staff_id, a.punch_timestamp) for a in result.affected_staff],
+    )
+    day = (await db_session.execute(
+        select(StaffDailyAttendance).where(StaffDailyAttendance.staff_id == staff.id)
+    )).scalar_one()
+    assert day.day_status == "PRESENT"
+    assert day.work_minutes == 150
+
+
 async def test_half_day_when_work_below_threshold(db_session: AsyncSession, seed_data):
+    """The future-ready half-day toggle, once switched on, restores HALF_DAY."""
+    from app.modules.attendance.models.attendance_models import StaffAttendancePolicy
+
+    db_session.add(StaffAttendancePolicy(
+        branch_id=BRANCH_A, half_day_enabled=True, half_day_minutes=240,
+    ))
     staff = await _make_staff(db_session, "82")
     # IST 10:00 IN, 12:30 OUT = 150 min < 240 half-day threshold.
     events = [

@@ -57,7 +57,7 @@ export default function PayrollSetupPage() {
 
   // Draft overlays over server data — editable without a sync effect. Cleared
   // when the selected month changes or after a successful save.
-  const [draft, setDraft] = useState<{ required: string; notes: string } | null>(null);
+  const [draft, setDraft] = useState<{ required: string; notes: string; teaching: string; nonTeaching: string } | null>(null);
   // A new month starts from the calendar suggestion, not a fixed 26.
   const baseRequired = notSet
     ? String(data?.calendar?.suggested_required ?? 26)
@@ -65,8 +65,11 @@ export default function PayrollSetupPage() {
   const baseNotes = data?.notes ?? "";
   const required = draft?.required ?? baseRequired;
   const notes = draft?.notes ?? baseNotes;
-  function edit(part: Partial<{ required: string; notes: string }>) {
-    setDraft({ required, notes, ...part });
+  // Per staff-type targets (blank = same as "Days this month").
+  const teaching = draft?.teaching ?? (data?.required_days_teaching != null ? String(data.required_days_teaching) : "");
+  const nonTeaching = draft?.nonTeaching ?? (data?.required_days_non_teaching != null ? String(data.required_days_non_teaching) : "");
+  function edit(part: Partial<{ required: string; notes: string; teaching: string; nonTeaching: string }>) {
+    setDraft({ required, notes, teaching, nonTeaching, ...part });
   }
 
   const defaultHDate = `${year}-${pad(month)}-01`;
@@ -88,7 +91,11 @@ export default function PayrollSetupPage() {
 
   async function saveMonth(reason: string | null) {
     try {
-      await upsert.mutateAsync({ year, month, required_days: Number(required), notes, reason });
+      await upsert.mutateAsync({
+        year, month, required_days: Number(required), notes, reason,
+        required_days_teaching: teaching.trim() === "" ? null : Number(teaching),
+        required_days_non_teaching: nonTeaching.trim() === "" ? null : Number(nonTeaching),
+      });
       setDraft(null);
       toast.success("Saved", closed ? "Month recomputed." : "Required days updated.");
     } catch (e) {
@@ -196,6 +203,36 @@ export default function PayrollSetupPage() {
               value={required}
               disabled={!canEdit || locked}
               onChange={(e) => edit({ required: e.target.value })}
+              className="w-28"
+            />
+          </div>
+          <div className="flex flex-col gap-1">
+            <Label htmlFor="required_teaching">Teaching staff</Label>
+            <Input
+              id="required_teaching"
+              type="number"
+              step="0.5"
+              min="0"
+              max="31"
+              placeholder="same"
+              value={teaching}
+              disabled={!canEdit || locked}
+              onChange={(e) => edit({ teaching: e.target.value })}
+              className="w-28"
+            />
+          </div>
+          <div className="flex flex-col gap-1">
+            <Label htmlFor="required_non_teaching">Non-teaching staff</Label>
+            <Input
+              id="required_non_teaching"
+              type="number"
+              step="0.5"
+              min="0"
+              max="31"
+              placeholder="same"
+              value={nonTeaching}
+              disabled={!canEdit || locked}
+              onChange={(e) => edit({ nonTeaching: e.target.value })}
               className="w-28"
             />
           </div>
