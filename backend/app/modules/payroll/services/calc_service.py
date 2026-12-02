@@ -72,6 +72,8 @@ class MonthComputation:
     flag_counts: dict = field(default_factory=dict)
     missing_settings: bool = False
     worked_dates: set[date] = field(default_factory=set)
+    # Credit per worked date (1 full day, 0.5 half day), for progress "so far".
+    day_credits: dict[date, float] = field(default_factory=dict)
 
 
 async def _month_settings(
@@ -238,11 +240,13 @@ async def compute_month(
     full = sum(1 for r in rows if r.day_status in _FULL_DAY_STATUSES)
     half = sum(1 for r in rows if r.day_status in _HALF_DAY_STATUSES)
     present_days = full + 0.5 * half
-    worked_dates = {
-        r.attendance_date
-        for r in rows
-        if r.day_status in _FULL_DAY_STATUSES + _HALF_DAY_STATUSES
-    }
+    day_credits: dict[date, float] = {}
+    for r in rows:
+        if r.day_status in _FULL_DAY_STATUSES:
+            day_credits[r.attendance_date] = 1.0
+        elif r.day_status in _HALF_DAY_STATUSES:
+            day_credits.setdefault(r.attendance_date, 0.5)
+    worked_dates = set(day_credits)
 
     # Paid leave/holiday credit — deduped by date, and never double-counting a
     # day the staff already worked ("counted once", §12).
@@ -301,4 +305,5 @@ async def compute_month(
         flag_counts=figs["flag_counts"],
         missing_settings=settings is None,
         worked_dates=worked_dates,
+        day_credits=day_credits,
     )

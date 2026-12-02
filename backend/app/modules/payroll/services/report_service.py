@@ -103,25 +103,47 @@ def _half(v: float) -> float:
     return round(v * 2) / 2
 
 
-def _apply_progress(row: dict, p: dict, worked_dates: set) -> None:
-    """Expected days by now = required × (working days gone / working days in
-    the month), to the nearest half day. Credited so far = days worked plus
-    paid holidays already passed (not double-counting a worked holiday)."""
-    required = float(row["effective_required"] or row["required_days"])
+async def local_today(session: AsyncSession, branch_id: uuid.UUID) -> date:
+    return datetime.now(get_tz(await branch_timezone(session, branch_id))).date()
+
+
+def month_running(lifecycle: str | None, year: int, month: int, today: date) -> bool:
+    """A draft month whose last day hasn't passed is judged on progress so far."""
+    return lifecycle not in ("CLOSED", "LOCKED") and today <= date(
+        year, month, calendar.monthrange(year, month)[1]
+    )
+
+
+def progress_counts(
+    required: float, p: dict, day_credits: dict[date, float]
+) -> tuple[float, float]:
+    """(expected so far, counted so far), both up to ``p["as_of"]``.
+
+    Expected = required × (working days gone / working days in the month), to
+    the nearest half day. Counted = days worked up to as_of (today's punches
+    are left out, like the expected figure) plus paid holidays already passed,
+    not double-counting a worked holiday."""
     expected = _half(required * p["elapsed"] / p["total"]) if p["total"] else 0.0
+    worked = sum(c for d, c in day_credits.items() if d <= p["as_of"])
     paid = 0.0
     if p["credited"]:
         seen: set = set()
         for d, credit in p["holidays"]:
-            if d <= p["as_of"] and d not in seen and d not in worked_dates:
+            if d <= p["as_of"] and d not in seen and d not in day_credits:
                 seen.add(d)
                 paid += credit
+    return min(expected, required), worked + paid
+
+
+def _apply_progress(row: dict, p: dict, day_credits: dict[date, float]) -> None:
+    required = float(row["effective_required"] or row["required_days"])
+    expected, counted = progress_counts(required, p, day_credits)
     row["in_progress"] = True
     row["as_of"] = p["as_of"]
     row["elapsed_working_days"] = p["elapsed"]
     row["total_working_days"] = p["total"]
-    row["expected_so_far"] = min(expected, required)
-    row["credited_so_far"] = float(row["present_days"]) + paid
+    row["expected_so_far"] = expected
+    row["credited_so_far"] = counted
 
 
 async def monthly_report(
@@ -156,18 +178,14 @@ async def monthly_report(
     # A draft month that hasn't ended is judged on progress so far, not against
     # the whole month's requirement (on 2 Dec everyone would read "25 short").
     if today is None:
-        today = datetime.now(
-            get_tz(await branch_timezone(session, branch_id))
-        ).date()
+        today = await local_today(session, branch_id)
     progress = None
-    if lifecycle not in ("CLOSED", "LOCKED") and today <= date(
-        year, month, calendar.monthrange(year, month)[1]
-    ):
+    if month_running(lifecycle, year, month, today):
         progress = await _progress(session, branch_id, year, month, today)
 
     # Frozen snapshot for a finalised month; live preview otherwise.
     data: dict[uuid.UUID, dict] = {}
-    worked: dict[uuid.UUID, set] = {}
+    worked: dict[uuid.UUID, dict] = {}
     if lifecycle in ("CLOSED", "LOCKED"):
         snaps = (await session.execute(
             select(PayrollStaffMonth).where(
@@ -219,7 +237,7 @@ async def monthly_report(
                     "flag_counts": comp.flag_counts,
                     "staff_type": comp.staff_type,
                 }
-                worked[comp.staff_id] = comp.worked_dates
+                worked[comp.staff_id] = comp.day_credits
 
     rows: list[dict] = []
     for s in staff:
@@ -253,7 +271,7 @@ async def monthly_report(
             ),
         })
         if progress is not None:
-            _apply_progress(rows[-1], progress, worked.get(s.id, set()))
+            _apply_progress(rows[-1], progress, worked.get(s.id, {}))
         explain_service.annotate(rows[-1], year, month)
 
     totals = {
