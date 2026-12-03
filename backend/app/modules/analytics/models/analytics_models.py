@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, Text, Uuid
+from sqlalchemy import JSON, DateTime, Float, ForeignKey, Integer, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database.base import BaseModel
@@ -75,3 +75,30 @@ class AnalyticsBatchSummary(BaseModel):
     last_updated: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
+
+
+class PerformancePolicy(BaseModel):
+    """Academic performance rules (PRD §2 global decisions).
+
+    ``batch_id`` NULL = the branch's global default; a batch row overrides only
+    the fields it sets (NULL = inherit). Precedence when resolving:
+    competition / list > batch > global > built-in defaults.
+    """
+
+    __tablename__ = "performance_policies"
+
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("branch.id"), nullable=False, index=True
+    )
+    batch_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("batches.id"), nullable=True, index=True
+    )
+    # "A" = absent counts as 0; "B" = absent test excluded
+    absent_mode: Mapped[str | None] = mapped_column(String(1), nullable=True)
+    # Option B: minimum % of selected tests attended to be ranked (0 disables)
+    min_rank_attendance_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Tie-break subject order, e.g. ["Maths", "Physics", "Chemistry"]
+    priority_subjects: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # attendance_high/medium, trend_flat_pp, ptm_attendance_low,
+    # ptm_falling_pp, matrix_participation_pct
+    thresholds: Mapped[dict | None] = mapped_column(JSON, nullable=True)

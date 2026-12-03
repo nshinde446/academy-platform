@@ -49,3 +49,15 @@ class RiskStudentResponse(BaseModel):
     risk_score: float
     attendance_percentage: float
     average_score: float
+
+
+# ── Academic Performance suite ──────────────────────────────────────────────
+
+
+class PerformancePolicyUpdate(BaseModel):
+    """Partial update; omit a field to leave it unchanged, send null to inherit."""
+
+    absent_mode: str | None = None
+    min_rank_attendance_pct: float | None = None
+    priority_subjects: list[str] | None = None
+    thresholds: dict[str, float | None] | None = None

@@ -35,6 +35,7 @@ const SECTIONS: NavSection[] = [
       { label: "Lectures", href: "/lectures" },
       { label: "Attendance", href: "/attendance" },
       { label: "Test Portal", href: "/test-portal", isNew: true },
+      { label: "Performance", href: "/performance", isNew: true },
       { label: "Insights", href: "/insights" },
     ],
   },
@@ -108,6 +109,7 @@ const COORDINATOR_SECTIONS: NavSection[] = [
       { label: "Lectures", href: "/lectures" },
       // Floor coordinators enter test marks (upload subject/result CSVs).
       { label: "Test Portal", href: "/test-portal" },
+      { label: "Performance", href: "/performance" },
     ],
   },
 ];
