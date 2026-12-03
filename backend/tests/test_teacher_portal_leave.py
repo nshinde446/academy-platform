@@ -134,6 +134,8 @@ async def test_cancel_keeps_record_as_cancelled(db_session: AsyncSession, seed_d
     db_session.add(LeaveTypeQuota(branch_id=BRANCH, year=date.today().year, leave_type="casual", quota_days=12))
     await db_session.flush()
     start = date.today() + timedelta(days=3)
+    while start.weekday() == 6:  # Sunday has no working days -> 422
+        start += timedelta(days=1)
     row = await leave_service.apply_leave(
         db_session, staff_id=s.id, user_id=USER, leave_type="casual",
         start_date=start, end_date=start, half_day=False, reason=None,
