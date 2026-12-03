@@ -1,7 +1,7 @@
 import uuid
 from datetime import date, datetime
 
-from sqlalchemy import JSON, Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text, Uuid
+from sqlalchemy import JSON, Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database.base import BaseModel
@@ -168,3 +168,61 @@ class PtmReport(BaseModel):
     shared_with: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id"), nullable=True, index=True)
     shared_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     discussed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class MatrixCompetition(BaseModel):
+    """A monthly, batch-wise group competition (PRD §6). Leaderboards are
+    computed on read from test results; on Close the final leaderboard and the
+    winner(s) are frozen into ``result``. ``state``: DRAFT → ACTIVE (groups +
+    mode locked) → CLOSED (winner declared; admin may reopen, audited)."""
+
+    __tablename__ = "matrix_competitions"
+
+    branch_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("branch.id"), nullable=False, index=True)
+    batch_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("batches.id"), nullable=False, index=True)
+    month: Mapped[date] = mapped_column(Date, nullable=False)          # first day of the month
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    group_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    allow_plus_one: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    absent_mode: Mapped[str] = mapped_column(String(1), nullable=False)
+    mode_source: Mapped[str] = mapped_column(String(20), nullable=False, default="batch")
+    min_participation_pct: Mapped[float] = mapped_column(Float, nullable=False, default=60.0)
+    test_rule: Mapped[str] = mapped_column(String(10), nullable=False, default="MONTH")  # MONTH | MANUAL
+    test_ids: Mapped[list] = mapped_column(JSON, nullable=False, default=list)           # MANUAL only
+    start_date: Mapped[date] = mapped_column(Date, nullable=False)
+    end_date: Mapped[date] = mapped_column(Date, nullable=False)
+    state: Mapped[str] = mapped_column(String(10), nullable=False, default="DRAFT")
+    teacher_user_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id"), nullable=True)
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    closed_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id"), nullable=True)
+    result: Mapped[dict | None] = mapped_column(JSON, nullable=True)   # frozen leaderboard + winners
+
+
+class MatrixGroup(BaseModel):
+    __tablename__ = "matrix_groups"
+
+    competition_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("matrix_competitions.id"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(30), nullable=False)
+    emoji: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    color: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class MatrixMember(BaseModel):
+    """A student's place in a group. ``counts_from`` (late joiner added after
+    lock: earlier tests are not counted) and ``counts_until`` (left the batch:
+    excluded from that date) bound which tests count for them."""
+
+    __tablename__ = "matrix_members"
+    __table_args__ = (UniqueConstraint("competition_id", "student_id", name="uq_matrix_member_student"),)
+
+    competition_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("matrix_competitions.id"), nullable=False, index=True
+    )
+    group_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("matrix_groups.id"), nullable=False, index=True)
+    student_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("students.id"), nullable=False)
+    counts_from: Mapped[date | None] = mapped_column(Date, nullable=True)
+    counts_until: Mapped[date | None] = mapped_column(Date, nullable=True)
