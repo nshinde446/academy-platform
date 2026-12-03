@@ -10,7 +10,7 @@ read the same figures.
 |---|---|
 | Day-wise shift per staff (Mon–Sun, weekly off, min hours) | `staff_shift_patterns` (7 rows/staff), `/staff/shifts` |
 | One-day override | `staff_shift_overrides`, "One-day shifts" on `/staff/shifts` |
-| Fixed fine from settings, no grace, no half-day | `staff_attendance_policy` (branch-wide, defaults ₹200 fixed / 0 grace / half-day off), `/staff/attendance-rules` |
+| Late fine by minutes late, no grace, no half-day | `staff_attendance_policy` (branch-wide, defaults **slab** mode / 0 grace / half-day off), `/staff/attendance-rules`; bands in `late_fine_slabs` |
 | First punch = IN, last = OUT; only IN = Incomplete | `staff_policy_service.collapse_punches` + `INCOMPLETE` flag |
 | Duplicate taps don't create records | punches within `duplicate_punch_seconds` (default 120) collapse |
 | Manual punch with mandatory reason | `StaffManualMarkRequest.reason` (min 3 chars), `manual_reason` column, `MANUAL_PUNCH` flag |
@@ -23,6 +23,43 @@ read the same figures.
 | Past records not rewritten unless admin recalculates | Hourly beat judges *today* only; `/staff/attendance-rules` → Recalculate (≤62 days, audited) |
 | Future toggles: half-day, grace, monthly cap | All present in the policy row, off by default |
 | Non-teaching in payroll "as per designation" | `staff.staff_type` + per-type required days on the payroll month; type, late days and comp-off in the report |
+
+## Late fine (client update, Dec 2026)
+
+The fine for a late day goes by **minutes late**, for teaching and non-teaching
+staff alike (`fine_mode = "slab"`, the default):
+
+| Minutes late | Example (start 8:00) | Fine |
+|---|---|---|
+| 1–5 | 8:01–8:05 | ₹200 |
+| 6–10 | 8:06–8:10 | ₹500 |
+| 11+ | 8:11 onwards | ₹1000 |
+
+**Teaching staff** (judged against the first lecture's scheduled start):
+
+```
+IF day is weekly off            -> no fine; grant Comp-Off
+ELSE IF no lecture scheduled    -> no fine
+ELSE IF teacher did not take the first lecture -> flag 'Lecture Missed' (no fine)
+ELSE IF arrival > scheduled first-lecture time -> LATE: fine by minutes late (bands above)
+ELSE                            -> on time, no fine
+(Punch before shift start or before the lecture is always allowed.)
+```
+
+**Non-teaching staff** (judged against that day's shift start):
+
+```
+IF day is weekly off            -> no fine; grant Comp-Off
+ELSE IF punch IN > shift start (even by 1 minute) -> LATE: fine by minutes late (bands above)
+ELSE                            -> on time, no fine
+(Late fine applies even if total hours are completed later.)
+IF total hours < minimum hours  -> flag 'Short Hours' (no fine)
+```
+
+The bands live in `late_fine_slabs` (seeded by migration 0066; no edit screen
+yet). The old flat amount is still available as `fine_mode = "fixed"`
+(`fixed_fine_amount`) on `/staff/attendance-rules`. Prod switched fixed → slab on
+2026-12-04 and 1–3 Dec 2026 were recalculated.
 
 ## Design choices
 

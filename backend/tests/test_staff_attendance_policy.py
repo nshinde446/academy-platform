@@ -48,6 +48,27 @@ SUN = date(2026, 12, 13)
 SHIFT_8_5 = pol.AppliedShift(False, "08:00", "17:00", None, "PATTERN")
 OFF = pol.AppliedShift(True, None, None, None, "PATTERN")
 
+# The client's late-fine bands (default fine mode is "slab"): 1–5 min ₹200,
+# 6–10 min ₹500, 11+ min ₹1000.
+BANDS = ((1, 5, 200.0), (6, 10, 500.0), (11, None, 1000.0))
+
+
+def _bands() -> list[LateFineSlab]:
+    return [
+        LateFineSlab(min_minutes=lo, max_minutes=hi, fine_amount=amt,
+                     color_hex="#000000", label=f"{lo}+")
+        for lo, hi, amt in BANDS
+    ]
+
+
+SLABS = _bands()
+
+
+async def _seed_bands(db: AsyncSession) -> None:
+    if (await db.execute(select(LateFineSlab))).first() is None:
+        db.add_all(_bands())
+        await db.flush()
+
 
 def ist(d: date, h: int, m: int) -> datetime:
     return datetime(d.year, d.month, d.day, h, m, tzinfo=IST).astimezone(timezone.utc)
@@ -57,7 +78,7 @@ def run(**kw) -> pol.Evaluation:
     base = dict(
         day=MON, tz_name=TZ, staff_type=pol.NON_TEACHING, shift=SHIFT_8_5,
         first_in=None, last_out=None, is_holiday=False, first_lecture=None,
-        policy=pol.Policy(), slabs=[],
+        policy=pol.Policy(), slabs=SLABS,
     )
     base.update(kw)
     return pol.evaluate(**base)
@@ -83,7 +104,7 @@ def test_n1_on_or_before_shift_start_is_on_time():
     assert pol.LATE not in ev.flags
 
 
-def test_n2_one_minute_late_no_grace_fixed_fine():
+def test_n2_one_minute_late_no_grace_first_band():
     ev = run(first_in=ist(MON, 8, 1), last_out=ist(MON, 17, 0))
     assert ev.flags == [pol.LATE] and ev.late_minutes == 1
     assert ev.fine_amount == 200.0 and ev.day_status == "LATE"
@@ -102,9 +123,22 @@ def test_n4_late_fine_applies_even_when_hours_completed():
     assert pol.LATE in ev.flags and ev.fine_amount == 200.0
 
 
-def test_n5_very_late_is_still_one_fixed_fine_no_half_day():
+def test_n5_very_late_is_top_band_no_half_day():
     ev = run(first_in=ist(MON, 12, 0), last_out=ist(MON, 17, 0))
-    assert ev.late_minutes == 240 and ev.fine_amount == 200.0 and ev.day_status == "LATE"
+    assert ev.late_minutes == 240 and ev.fine_amount == 1000.0 and ev.day_status == "LATE"
+
+
+def test_default_fine_mode_is_slab_bands():
+    assert pol.Policy().fine_mode == "slab"
+    for minutes, fine in ((1, 200.0), (5, 200.0), (6, 500.0), (10, 500.0), (11, 1000.0)):
+        ev = run(first_in=ist(MON, 8, 0) + timedelta(minutes=minutes), last_out=ist(MON, 17, 0))
+        assert ev.fine_amount == fine, minutes
+
+
+def test_fixed_mode_still_available():
+    ev = run(first_in=ist(MON, 8, 30), last_out=ist(MON, 17, 0),
+             policy=pol.Policy(fine_mode="fixed", fixed_fine_amount=200))
+    assert ev.late_minutes == 30 and ev.fine_amount == 200.0
 
 
 def test_n7_weekly_off_work_is_comp_off_and_toggle():
@@ -185,7 +219,7 @@ def test_t1_punch_early_is_on_time_for_the_lecture():
 
 def test_t2_t4_late_against_first_lecture():
     ev = teacher(first_in=ist(MON, 11, 10), last_out=ist(MON, 18, 0), first_lecture=lecture(11, 0))
-    assert ev.flags == [pol.LATE] and ev.late_minutes == 10 and ev.fine_amount == 200.0
+    assert ev.flags == [pol.LATE] and ev.late_minutes == 10 and ev.fine_amount == 500.0
     ev = teacher(first_in=ist(MON, 11, 30), last_out=ist(MON, 18, 0), first_lecture=lecture(11, 0))
     assert ev.late_minutes == 30
 
@@ -275,6 +309,7 @@ async def _dept(db: AsyncSession, name: str) -> Department:
 
 
 async def _office(db: AsyncSession, code="92001") -> Staff:
+    await _seed_bands(db)
     dept = await _dept(db, f"Admin {code}")
     s = Staff(
         branch_id=BRANCH, emp_code=code, first_name="Office", last_name=code,
@@ -286,6 +321,7 @@ async def _office(db: AsyncSession, code="92001") -> Staff:
 
 
 async def _teacher_staff(db: AsyncSession) -> Staff:
+    await _seed_bands(db)
     dept = await _dept(db, "MSA-Teachers")
     s = Staff(
         branch_id=BRANCH, emp_code="91001", first_name="Teach", last_name="Er",
@@ -384,7 +420,7 @@ async def test_t11_manual_punch_with_reason_recalculates(db_session: AsyncSessio
         out_time="17:00", user_id=ADMIN, reason="Device failure",
     )
     assert row.source == "MANUAL" and row.manual_reason == "Device failure"
-    assert set(row.flags) == {pol.MANUAL_PUNCH, pol.LATE} and float(row.fine_amount) == 200.0
+    assert set(row.flags) == {pol.MANUAL_PUNCH, pol.LATE} and float(row.fine_amount) == 500.0
     # A later biometric rebuild keeps the hand-entered times (human wins).
     await _punch(db_session, s, ist(MON, 7, 50))
     again = await sds.rebuild_daily(db_session, staff_id=s.id, branch_id=BRANCH, day=MON)
@@ -475,7 +511,9 @@ async def test_exceptions_report_lists_and_summary(db_session: AsyncSession, see
 async def test_monthly_cap_and_legacy_rows_not_rewritten(db_session: AsyncSession, seed_data):
     s = await _office(db_session)
     await _week(db_session, s)
-    db_session.add(StaffAttendancePolicy(branch_id=BRANCH, fixed_fine_amount=300, monthly_fine_cap=500))
+    db_session.add(StaffAttendancePolicy(
+        branch_id=BRANCH, fine_mode="fixed", fixed_fine_amount=300, monthly_fine_cap=500,
+    ))
     for n in range(3):
         d = MON + timedelta(days=n)
         await _punch(db_session, s, ist(d, 8, 10), ist(d, 17, 0))
@@ -566,14 +604,15 @@ async def test_api_shifts_policy_recalc_exceptions(client, db_session: AsyncSess
 
     r = await client.get(f"/api/v1/staff/exceptions?{q}&start={MON}&end={MON}", cookies=tok)
     assert r.status_code == 200
-    assert r.json()["rows"][0]["fine"] == 150.0 and r.json()["rows"][0]["flags"] == ["LATE"]
+    # Default slab mode: 2 min late → first band (the fixed amount isn't used).
+    assert r.json()["rows"][0]["fine"] == 200.0 and r.json()["rows"][0]["flags"] == ["LATE"]
 
     r = await client.get(f"/api/v1/staff/exceptions/export?{q}&start={MON}&end={MON}", cookies=tok)
     assert r.status_code == 200 and r.content[:2] == b"PK"
 
     r = await client.get(f"/api/v1/staff/day-register?{q}&day={MON}", cookies=tok)
     row = next(x for x in r.json() if x["emp_code"] == "92001")
-    assert row["flags"] == ["LATE"] and row["fine"] == 150.0 and row["reference"] == "08:00"
+    assert row["flags"] == ["LATE"] and row["fine"] == 200.0 and row["reference"] == "08:00"
 
     r = await client.post(f"/api/v1/staff/manual-mark?{q}", cookies=tok, json={
         "staff_id": str(s.id), "day": SUN.isoformat(), "in_time": "09:00", "out_time": "12:00",
