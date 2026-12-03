@@ -102,3 +102,29 @@ class PerformancePolicy(BaseModel):
     # attendance_high/medium, trend_flat_pp, ptm_attendance_low,
     # ptm_falling_pp, matrix_participation_pct
     thresholds: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+
+class CompiledRankList(BaseModel):
+    """A saved compiled rank list (PRD §4): several tests of one batch ranked
+    together. The full result is stored as an immutable ``snapshot`` together
+    with the mode used, the engine version and a fingerprint of every included
+    test's results — reopening shows exactly what was saved, and "underlying
+    data changed" is computed by comparing fingerprints."""
+
+    __tablename__ = "compiled_rank_lists"
+
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("branch.id"), nullable=False, index=True
+    )
+    batch_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("batches.id"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    absent_mode: Mapped[str] = mapped_column(String(1), nullable=False)
+    test_ids: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    # mode source, min attendance, priority subjects used at generation time
+    params: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    snapshot: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    fingerprints: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    engine_version: Mapped[str] = mapped_column(String(10), nullable=False, default="1")
+    generated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

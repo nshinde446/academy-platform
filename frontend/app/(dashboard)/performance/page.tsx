@@ -2,7 +2,7 @@
 
 import { Suspense, useMemo, useState } from "react";
 import Link from "next/link";
-import { Building2, Search, Settings2, UserRound, Users } from "lucide-react";
+import { Building2, ListOrdered, Search, Settings2, UserRound, Users } from "lucide-react";
 import { useBranchId } from "@/store/user-store";
 import { useDebounce } from "@/hooks/use-debounce";
 import { PageHeader } from "@/components/layout/page-header";
@@ -45,11 +45,16 @@ function PerformanceHome() {
         title="Performance"
         description="How each student, batch and the whole academy perform over time, from uploaded test results. Absent tests show as AB and follow the absent mode (A = counted as 0, B = excluded). Teachers see only their assigned batches."
         actions={
-          isAdmin ? (
-            <Button variant="secondary" size="sm" render={<Link href="/performance/settings" />}>
-              <Settings2 /> Rules
+          <>
+            <Button variant="secondary" size="sm" render={<Link href="/performance/compiled" />}>
+              <ListOrdered /> Compiled rank lists
             </Button>
-          ) : null
+            {isAdmin && (
+              <Button variant="secondary" size="sm" render={<Link href="/performance/settings" />}>
+                <Settings2 /> Rules
+              </Button>
+            )}
+          </>
         }
       />
 
