@@ -75,7 +75,7 @@ FLAG_LABELS = {
 }
 
 POLICY_DEFAULTS = {
-    "fine_mode": "fixed",
+    "fine_mode": "slab",
     "fixed_fine_amount": 200.0,
     "grace_minutes": 0,
     "half_day_enabled": False,
@@ -115,7 +115,7 @@ class FirstLecture:
 
 @dataclass(frozen=True)
 class Policy:
-    fine_mode: str = "fixed"
+    fine_mode: str = "slab"
     fixed_fine_amount: float = 200.0
     grace_minutes: int = 0
     half_day_enabled: bool = False
@@ -130,7 +130,7 @@ class Policy:
         if row is None:
             return cls()
         return cls(
-            fine_mode=row.fine_mode or "fixed",
+            fine_mode=row.fine_mode or "slab",
             fixed_fine_amount=float(row.fixed_fine_amount or 0),
             grace_minutes=int(row.grace_minutes or 0),
             half_day_enabled=bool(row.half_day_enabled),

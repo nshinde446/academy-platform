@@ -262,7 +262,7 @@ class StaffAttendancePolicy(BaseModel):
 
     branch_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("branch.id"), nullable=False)
     # fixed = one amount per late day (FRS) | slab = the legacy minutes bands.
-    fine_mode: Mapped[str] = mapped_column(String(10), nullable=False, default="fixed")
+    fine_mode: Mapped[str] = mapped_column(String(10), nullable=False, default="slab")
     fixed_fine_amount: Mapped[float] = mapped_column(Numeric(10, 2), nullable=False, default=200)
     grace_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     half_day_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
