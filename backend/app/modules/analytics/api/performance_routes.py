@@ -8,10 +8,19 @@ import uuid
 from datetime import date
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config.settings import get_settings
+
 from app.core.database.session import get_db
-from app.modules.analytics.schemas.analytics_schemas import PerformancePolicyUpdate
+from app.modules.analytics.schemas.analytics_schemas import (
+    CompiledRankRequest,
+    CompiledRenameRequest,
+    PerformancePolicyUpdate,
+)
+from app.modules.analytics.services import compiled_rank_export as cexport
+from app.modules.analytics.services import compiled_rank_service as crs
 from app.modules.analytics.services import performance_policy_service as pol
 from app.modules.analytics.services import performance_service as svc
 from app.modules.auth.permissions.rbac import require_roles
@@ -139,3 +148,137 @@ async def delete_batch_policy(
     scope.require_admin()
     await pol.clear_batch_policy(session, branch_id, batch_id, scope.user_id)
     return await pol.settings_view(session, branch_id)
+
+
+# ── compiled rank lists (Module 2) ──────────────────────────────────────────
+
+_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+async def _export(result: dict, fmt: str, list_name: str | None) -> Response:
+    base = cexport.safe_filename(list_name or f"Compiled_{result['batch']['name']}")
+    if fmt == "xlsx":
+        return Response(cexport.xlsx(result, list_name), media_type=_XLSX,
+                        headers={"Content-Disposition": f'attachment; filename="{base}.xlsx"'})
+    data = await cexport.pdf(result, brand=get_settings().ACADEMY_BRAND_NAME, list_name=list_name)
+    return Response(data, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{base}.pdf"'})
+
+
+@router.get("/batches/{batch_id}/tests")
+async def compiled_test_picker(
+    batch_id: uuid.UUID,
+    branch_id: uuid.UUID = Query(...),
+    date_from: date | None = Query(None),
+    date_to: date | None = Query(None),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await crs.test_picker(session, scope, branch_id, batch_id, date_from, date_to)
+
+
+@router.post("/compiled/preview")
+async def compiled_preview(
+    body: CompiledRankRequest,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await crs.preview(session, scope, branch_id, body.batch_id, body.test_ids, body.absent_mode)
+
+
+@router.post("/compiled/preview/export")
+async def compiled_preview_export(
+    body: CompiledRankRequest,
+    branch_id: uuid.UUID = Query(...),
+    format: str = Query("xlsx", pattern="^(pdf|xlsx)$"),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    result = await crs.preview(session, scope, branch_id, body.batch_id, body.test_ids, body.absent_mode)
+    return await _export(result, format, body.name)
+
+
+@router.get("/compiled")
+async def compiled_list(
+    branch_id: uuid.UUID = Query(...),
+    batch_id: uuid.UUID | None = Query(None),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await crs.list_saved(session, scope, branch_id, batch_id)
+
+
+@router.post("/compiled")
+async def compiled_save(
+    body: CompiledRankRequest,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await crs.save(session, scope, branch_id, body.batch_id, body.test_ids, body.absent_mode, body.name or "")
+
+
+@router.get("/compiled/{list_id}")
+async def compiled_get(
+    list_id: uuid.UUID,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await crs.get(session, scope, branch_id, list_id)
+
+
+@router.post("/compiled/{list_id}/regenerate")
+async def compiled_regenerate(
+    list_id: uuid.UUID,
+    branch_id: uuid.UUID = Query(...),
+    apply: bool = Query(False),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await crs.regenerate(session, scope, branch_id, list_id, apply=apply)
+
+
+@router.post("/compiled/{list_id}/duplicate")
+async def compiled_duplicate(
+    list_id: uuid.UUID,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await crs.duplicate(session, scope, branch_id, list_id)
+
+
+@router.patch("/compiled/{list_id}")
+async def compiled_rename(
+    list_id: uuid.UUID,
+    body: CompiledRenameRequest,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await crs.rename(session, scope, branch_id, list_id, body.name)
+
+
+@router.delete("/compiled/{list_id}", status_code=204)
+async def compiled_delete(
+    list_id: uuid.UUID,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    await crs.delete(session, scope, branch_id, list_id)
+    return Response(status_code=204)
+
+
+@router.get("/compiled/{list_id}/export")
+async def compiled_export(
+    list_id: uuid.UUID,
+    branch_id: uuid.UUID = Query(...),
+    format: str = Query("xlsx", pattern="^(pdf|xlsx)$"),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    saved = await crs.get(session, scope, branch_id, list_id)
+    return await _export(saved["result"], format, saved["name"])

@@ -206,3 +206,111 @@ export interface PolicyUpdate {
   priority_subjects?: string[] | null;
   thresholds?: Partial<Record<keyof Thresholds, number | null>> | null;
 }
+
+// ── Compiled rank list (Module 2) ──────────────────────────────────────────
+
+export interface PickerTest {
+  test_id: string;
+  name: string;
+  date: string | null;
+  max_marks: number;
+  results: number;
+  attended: number;
+  subjects: string[];
+  void_reason: string | null;
+}
+
+export type CellState = "OK" | "AB" | "NA" | "NO_MARK";
+export interface CompiledCell {
+  state: CellState;
+  marks?: number;
+  pct?: number | null;
+}
+
+export interface CompiledRow {
+  rank: number | null;
+  status: "RANKED" | "UNRANKED";
+  student_id: string;
+  name: string;
+  roll: string | null;
+  cells: CompiledCell[];
+  total: number | null;
+  max_applicable: number | null;
+  pct: number | null;
+  attended: number;
+  conducted: number;
+  remarks: string | null;
+  tie_break: string | null;
+}
+
+export interface CompiledTest {
+  test_id: string;
+  name: string;
+  date: string | null;
+  max_marks: number;
+  subjects: { subject: string; max: number }[];
+}
+
+export interface CompiledResult {
+  batch: { id: string; name: string };
+  tests: CompiledTest[];
+  excluded_tests: { test_id: string; name: string; date: string | null; reason: string }[];
+  period: { from: string | null; to: string | null };
+  mode: AbsentMode;
+  mode_label: string;
+  mode_source: string;
+  min_rank_attendance_pct: number;
+  priority_subjects: string[];
+  tie_break: string;
+  normalised: boolean;
+  total_max: number;
+  generated_at: string;
+  generated_by: string;
+  engine_version: string;
+  overall: CompiledRow[];
+  subjects: { subject: string; tests: string[]; rows: CompiledRow[] }[];
+}
+
+export interface CompiledSummary {
+  id: string;
+  name: string;
+  batch_id: string;
+  batch_name: string;
+  tests: number;
+  mode: AbsentMode;
+  period: { from: string | null; to: string | null } | null;
+  students: number;
+  created_by: string | null;
+  created_by_name: string;
+  created_at: string;
+  generated_at: string;
+}
+
+export interface CompiledSaved extends CompiledSummary {
+  can_delete: boolean;
+  status: {
+    data_changed: boolean;
+    changed_tests: string[];
+    removed_tests: string[];
+    current_mode: AbsentMode;
+    mode_differs: boolean;
+  };
+  result: CompiledResult;
+}
+
+export interface RankChange {
+  student_id: string;
+  name: string;
+  old_rank: number | null;
+  new_rank: number | null;
+  old_pct: number | null;
+  new_pct: number | null;
+  change: "added" | "removed" | "changed";
+}
+
+export interface CompiledRequest {
+  batch_id: string;
+  test_ids: string[];
+  absent_mode?: AbsentMode | null;
+  name?: string;
+}

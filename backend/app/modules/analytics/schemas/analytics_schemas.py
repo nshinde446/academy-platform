@@ -61,3 +61,14 @@ class PerformancePolicyUpdate(BaseModel):
     min_rank_attendance_pct: float | None = None
     priority_subjects: list[str] | None = None
     thresholds: dict[str, float | None] | None = None
+
+
+class CompiledRankRequest(BaseModel):
+    batch_id: uuid.UUID
+    test_ids: list[uuid.UUID]
+    absent_mode: str | None = None  # admin-only override; teachers must leave it unset
+    name: str | None = None
+
+
+class CompiledRenameRequest(BaseModel):
+    name: str

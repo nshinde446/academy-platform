@@ -2,6 +2,13 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import apiClient from "@/services/api-client";
 import type {
   AcademyAnalysis,
+  CompiledRequest,
+  CompiledResult,
+  CompiledSaved,
+  CompiledSummary,
+  EffectivePolicy,
+  PickerTest,
+  RankChange,
   BatchAnalysis,
   PerfBatch,
   PerfMe,
@@ -139,5 +146,145 @@ export function useClearBatchPolicy(branchId: string | undefined) {
       qc.setQueryData(perfKeys.policy(branchId ?? ""), data);
       qc.invalidateQueries({ queryKey: perfKeys.all });
     },
+  });
+}
+
+// ── Compiled rank list ─────────────────────────────────────────────────────
+
+export const compiledKeys = {
+  all: [...perfKeys.all, "compiled"] as const,
+  list: (b: string) => [...compiledKeys.all, "list", b] as const,
+  one: (b: string, id: string) => [...compiledKeys.all, "one", b, id] as const,
+  picker: (b: string, batch: string, f: string, t: string) => [...compiledKeys.all, "picker", b, batch, f, t] as const,
+};
+
+export function useTestPicker(branchId: string | undefined, batchId: string, from: string, to: string) {
+  return useQuery({
+    queryKey: compiledKeys.picker(branchId ?? "", batchId, from, to),
+    queryFn: async () =>
+      (
+        await apiClient.get<PickerTest[]>(`/api/v1/performance/batches/${batchId}/tests`, {
+          params: { branch_id: branchId, ...range(from, to) },
+        })
+      ).data,
+    enabled: !!branchId && !!batchId,
+  });
+}
+
+export function useCompiledLists(branchId: string | undefined) {
+  return useQuery({
+    queryKey: compiledKeys.list(branchId ?? ""),
+    queryFn: async () =>
+      (await apiClient.get<CompiledSummary[]>("/api/v1/performance/compiled", { params: { branch_id: branchId } })).data,
+    enabled: !!branchId,
+  });
+}
+
+export function useCompiledList(branchId: string | undefined, listId: string) {
+  return useQuery({
+    queryKey: compiledKeys.one(branchId ?? "", listId),
+    queryFn: async () =>
+      (await apiClient.get<CompiledSaved>(`/api/v1/performance/compiled/${listId}`, { params: { branch_id: branchId } }))
+        .data,
+    enabled: !!branchId && !!listId,
+  });
+}
+
+export function useCompiledPreview(branchId: string | undefined) {
+  return useMutation({
+    mutationFn: async (body: CompiledRequest) =>
+      (await apiClient.post<CompiledResult>("/api/v1/performance/compiled/preview", body, { params: { branch_id: branchId } }))
+        .data,
+  });
+}
+
+export function useSaveCompiled(branchId: string | undefined) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: CompiledRequest) =>
+      (await apiClient.post<CompiledSaved>("/api/v1/performance/compiled", body, { params: { branch_id: branchId } })).data,
+    onSuccess: () => qc.invalidateQueries({ queryKey: compiledKeys.all }),
+  });
+}
+
+export function useRegenerateCompiled(branchId: string | undefined, listId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (apply: boolean) =>
+      (
+        await apiClient.post<{ changes: RankChange[]; result: CompiledResult; applied: boolean }>(
+          `/api/v1/performance/compiled/${listId}/regenerate`,
+          null,
+          { params: { branch_id: branchId, apply } },
+        )
+      ).data,
+    onSuccess: (d) => {
+      if (d.applied) qc.invalidateQueries({ queryKey: compiledKeys.all });
+    },
+  });
+}
+
+export function useCompiledAction(branchId: string | undefined) {
+  const qc = useQueryClient();
+  const done = () => qc.invalidateQueries({ queryKey: compiledKeys.all });
+  return {
+    duplicate: useMutation({
+      mutationFn: async (id: string) =>
+        (await apiClient.post<CompiledSaved>(`/api/v1/performance/compiled/${id}/duplicate`, null, { params: { branch_id: branchId } }))
+          .data,
+      onSuccess: done,
+    }),
+    rename: useMutation({
+      mutationFn: async ({ id, name }: { id: string; name: string }) =>
+        (await apiClient.patch<CompiledSaved>(`/api/v1/performance/compiled/${id}`, { name }, { params: { branch_id: branchId } }))
+          .data,
+      onSuccess: done,
+    }),
+    remove: useMutation({
+      mutationFn: async (id: string) => {
+        await apiClient.delete(`/api/v1/performance/compiled/${id}`, { params: { branch_id: branchId } });
+      },
+      onSuccess: done,
+    }),
+  };
+}
+
+/** Download a compiled list (saved: by id; unsaved preview: by request body). */
+export async function downloadCompiled(
+  branchId: string,
+  format: "pdf" | "xlsx",
+  target: { listId: string; name: string } | { body: CompiledRequest; name: string },
+) {
+  const res =
+    "listId" in target
+      ? await apiClient.get(`/api/v1/performance/compiled/${target.listId}/export`, {
+          params: { branch_id: branchId, format },
+          responseType: "blob",
+        })
+      : await apiClient.post("/api/v1/performance/compiled/preview/export", target.body, {
+          params: { branch_id: branchId, format },
+          responseType: "blob",
+        });
+  const url = window.URL.createObjectURL(res.data as Blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${target.name.replace(/[^A-Za-z0-9._-]+/g, "_") || "CompiledRankList"}.${format}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.URL.revokeObjectURL(url);
+}
+
+/** One batch's effective policy (teachers may read it; only admins change it). */
+export function useBatchPolicy(branchId: string | undefined, batchId: string) {
+  return useQuery({
+    queryKey: [...perfKeys.policy(branchId ?? ""), "batch", batchId],
+    queryFn: async () =>
+      (
+        await apiClient.get<EffectivePolicy>("/api/v1/performance/policy", {
+          params: { branch_id: branchId, batch_id: batchId },
+        })
+      ).data,
+    enabled: !!branchId && !!batchId,
   });
 }

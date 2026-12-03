@@ -16,8 +16,9 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.academic.models.academic_models import Subject
-from app.modules.analytics.models.analytics_models import PerformancePolicy
+from app.modules.analytics.models.analytics_models import CompiledRankList, PerformancePolicy
 from app.modules.attendance.models.attendance_models import DailyAttendance
+from app.modules.auth.models.auth_models import User
 from app.modules.batch.models.batch_models import Batch
 from app.modules.student.models.student_models import Student, StudentBatchMapping
 from app.modules.teacher.models.teacher_models import (
@@ -324,3 +325,45 @@ async def policy_row(
     )
     q = q.where(PerformancePolicy.batch_id.is_(None) if batch_id is None else PerformancePolicy.batch_id == batch_id)
     return (await session.execute(q.order_by(PerformancePolicy.created_at))).scalars().first()
+
+
+# ── compiled rank lists ─────────────────────────────────────────────────────
+
+
+async def compiled_lists(
+    session: AsyncSession, branch_id: uuid.UUID, batch_ids: list[uuid.UUID] | None,
+    batch_id: uuid.UUID | None = None,
+) -> list[CompiledRankList]:
+    q = select(CompiledRankList).where(
+        CompiledRankList.branch_id == branch_id,
+        CompiledRankList.is_deleted == False,  # noqa: E712
+    )
+    if batch_ids is not None:
+        if not batch_ids:
+            return []
+        q = q.where(CompiledRankList.batch_id.in_(batch_ids))
+    if batch_id is not None:
+        q = q.where(CompiledRankList.batch_id == batch_id)
+    return list((await session.execute(q.order_by(CompiledRankList.created_at.desc()))).scalars().all())
+
+
+async def compiled_list(session: AsyncSession, branch_id: uuid.UUID, list_id: uuid.UUID) -> CompiledRankList | None:
+    return (await session.execute(
+        select(CompiledRankList).where(
+            CompiledRankList.id == list_id,
+            CompiledRankList.branch_id == branch_id,
+            CompiledRankList.is_deleted == False,  # noqa: E712
+        )
+    )).scalar_one_or_none()
+
+
+async def user_names(session: AsyncSession, user_ids: list[uuid.UUID]) -> dict[uuid.UUID, str]:
+    ids = [u for u in set(user_ids) if u]
+    if not ids:
+        return {}
+    return {
+        uid: f"{fn or ''} {ln or ''}".strip() or "—"
+        for uid, fn, ln in (await session.execute(
+            select(User.id, User.first_name, User.last_name).where(User.id.in_(ids))
+        )).all()
+    }
