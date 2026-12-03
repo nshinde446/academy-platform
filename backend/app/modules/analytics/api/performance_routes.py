@@ -18,9 +18,15 @@ from app.modules.analytics.schemas.analytics_schemas import (
     CompiledRankRequest,
     CompiledRenameRequest,
     PerformancePolicyUpdate,
+    PtmGenerateRequest,
+    PtmPdfRequest,
+    PtmShareRequest,
+    PtmUpdateRequest,
 )
 from app.modules.analytics.services import compiled_rank_export as cexport
 from app.modules.analytics.services import compiled_rank_service as crs
+from app.modules.analytics.services import ptm_export
+from app.modules.analytics.services import ptm_service as ptm
 from app.modules.analytics.services import performance_policy_service as pol
 from app.modules.analytics.services import performance_service as svc
 from app.modules.auth.permissions.rbac import require_roles
@@ -282,3 +288,145 @@ async def compiled_export(
 ):
     saved = await crs.get(session, scope, branch_id, list_id)
     return await _export(saved["result"], format, saved["name"])
+
+
+# ── PTM reports (Module 3) ──────────────────────────────────────────────────
+
+
+@router.get("/ptm/batches/{batch_id}/summary")
+async def ptm_batch_summary(
+    batch_id: uuid.UUID,
+    branch_id: uuid.UUID = Query(...),
+    preset: str | None = Query(None, pattern="^(1m|2m)$"),
+    date_from: date | None = Query(None),
+    date_to: date | None = Query(None),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    start, end = await ptm.period(session, branch_id, preset, date_from, date_to)
+    return await ptm.batch_summary(session, scope, branch_id, batch_id, start, end)
+
+
+@router.post("/ptm")
+async def ptm_generate(
+    body: PtmGenerateRequest,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    start, end = await ptm.period(session, branch_id, body.preset, body.date_from, body.date_to)
+    return await ptm.generate(session, scope, branch_id, body.batch_id, body.student_ids or None, start, end)
+
+
+@router.get("/ptm")
+async def ptm_list(
+    branch_id: uuid.UUID = Query(...),
+    batch_id: uuid.UUID | None = Query(None),
+    student_id: uuid.UUID | None = Query(None),
+    inbox: bool = Query(False),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await ptm.list_reports(session, scope, branch_id, batch_id=batch_id, student_id=student_id, inbox=inbox)
+
+
+async def _ptm_pdf(session, scope, branch_id, ids: list[uuid.UUID], cover: bool) -> Response:
+    rows = await ptm.rows_for_pdf(session, scope, branch_id, ids)
+    reports = [
+        (ptm.parent_view(r.snapshot or {}, r, for_pdf=True), ptm.report_code(r.id), r.generated_at.isoformat())
+        for r in rows
+    ]
+    first = rows[0].snapshot or {}
+    cov = None
+    if cover and len(rows) > 1:
+        cov = {"batch": first.get("batch", {}).get("name"), "from": first.get("period", {}).get("from"),
+               "to": first.get("period", {}).get("to"), "mode_label": first.get("mode_label")}
+    data = await ptm_export.pdf(reports, brand=get_settings().ACADEMY_BRAND_NAME, cover=cov)
+    name = (cexport.safe_filename(first.get("student", {}).get("name", "PTM")) if len(rows) == 1
+            else cexport.safe_filename(f"PTM_{first.get('batch', {}).get('name', 'batch')}"))
+    return Response(data, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{name}_PTM.pdf"'})
+
+
+@router.post("/ptm/pdf")
+async def ptm_batch_pdf(
+    body: PtmPdfRequest,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await _ptm_pdf(session, scope, branch_id, body.report_ids, body.cover)
+
+
+@router.get("/ptm/{report_id}")
+async def ptm_get(
+    report_id: uuid.UUID,
+    branch_id: uuid.UUID = Query(...),
+    view: str = Query("teacher", pattern="^(teacher|parent)$"),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await ptm.get(session, scope, branch_id, report_id, view)
+
+
+@router.patch("/ptm/{report_id}")
+async def ptm_update(
+    report_id: uuid.UUID,
+    body: PtmUpdateRequest,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await ptm.update(session, scope, branch_id, report_id, body.model_dump(exclude_unset=True))
+
+
+@router.post("/ptm/{report_id}/regenerate")
+async def ptm_regenerate(
+    report_id: uuid.UUID,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await ptm.regenerate(session, scope, branch_id, report_id)
+
+
+@router.get("/ptm/{report_id}/share-targets")
+async def ptm_share_targets(
+    report_id: uuid.UUID,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await ptm.share_targets(session, scope, branch_id, report_id)
+
+
+@router.post("/ptm/{report_id}/share")
+async def ptm_share(
+    report_id: uuid.UUID,
+    body: PtmShareRequest,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await ptm.share(session, scope, branch_id, report_id, body.user_id)
+
+
+@router.delete("/ptm/{report_id}", status_code=204)
+async def ptm_delete(
+    report_id: uuid.UUID,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    await ptm.delete(session, scope, branch_id, report_id)
+    return Response(status_code=204)
+
+
+@router.get("/ptm/{report_id}/pdf")
+async def ptm_pdf(
+    report_id: uuid.UUID,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await _ptm_pdf(session, scope, branch_id, [report_id], False)

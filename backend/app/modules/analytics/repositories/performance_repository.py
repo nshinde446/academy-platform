@@ -16,7 +16,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.academic.models.academic_models import Subject
-from app.modules.analytics.models.analytics_models import CompiledRankList, PerformancePolicy
+from app.modules.analytics.models.analytics_models import CompiledRankList, PerformancePolicy, PtmReport
 from app.modules.attendance.models.attendance_models import DailyAttendance
 from app.modules.auth.models.auth_models import User
 from app.modules.batch.models.batch_models import Batch
@@ -367,3 +367,51 @@ async def user_names(session: AsyncSession, user_ids: list[uuid.UUID]) -> dict[u
             select(User.id, User.first_name, User.last_name).where(User.id.in_(ids))
         )).all()
     }
+
+
+# ── PTM reports ─────────────────────────────────────────────────────────────
+
+
+async def ptm_reports(
+    session: AsyncSession, branch_id: uuid.UUID, batch_ids: list[uuid.UUID] | None,
+    *, batch_id: uuid.UUID | None = None, student_id: uuid.UUID | None = None,
+    shared_with: uuid.UUID | None = None, limit: int = 500,
+) -> list[PtmReport]:
+    q = select(PtmReport).where(PtmReport.branch_id == branch_id, PtmReport.is_deleted == False)  # noqa: E712
+    if batch_ids is not None:
+        if not batch_ids:
+            return []
+        q = q.where(PtmReport.batch_id.in_(batch_ids))
+    if batch_id is not None:
+        q = q.where(PtmReport.batch_id == batch_id)
+    if student_id is not None:
+        q = q.where(PtmReport.student_id == student_id)
+    if shared_with is not None:
+        q = q.where(PtmReport.shared_with == shared_with)
+    return list((await session.execute(q.order_by(PtmReport.generated_at.desc()).limit(limit))).scalars().all())
+
+
+async def ptm_report(session: AsyncSession, branch_id: uuid.UUID, report_id: uuid.UUID) -> PtmReport | None:
+    return (await session.execute(
+        select(PtmReport).where(
+            PtmReport.id == report_id, PtmReport.branch_id == branch_id,
+            PtmReport.is_deleted == False,  # noqa: E712
+        )
+    )).scalar_one_or_none()
+
+
+async def batch_teacher_users(session: AsyncSession, batch_id: uuid.UUID) -> list[tuple[uuid.UUID, str]]:
+    """Logins of teachers assigned to a batch — the people a report can be shared with."""
+    a = select(TeacherBatchMapping.teacher_id).where(
+        TeacherBatchMapping.batch_id == batch_id, TeacherBatchMapping.is_deleted == False  # noqa: E712
+    )
+    b = select(TeacherBatchSubjectMapping.teacher_id).where(
+        TeacherBatchSubjectMapping.batch_id == batch_id, TeacherBatchSubjectMapping.is_deleted == False  # noqa: E712
+    )
+    rows = (await session.execute(
+        select(User.id, User.first_name, User.last_name)
+        .join(Teacher, Teacher.user_id == User.id)
+        .where(Teacher.is_deleted == False, or_(Teacher.id.in_(a), Teacher.id.in_(b)))  # noqa: E712
+        .distinct()
+    )).all()
+    return sorted(((uid, f"{fn or ''} {ln or ''}".strip() or "—") for uid, fn, ln in rows), key=lambda x: x[1])

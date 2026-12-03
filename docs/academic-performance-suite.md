@@ -133,3 +133,26 @@ a coaching academy where students miss tests for school exams).
 | 4 | MATRIX: competitions, group builder + name pool + balanced assist, lock, live leaderboard, close/winner, certificate, history | 0080 |
 
 Each slice ships as its own PR, deploys, and is verified on prod before the next.
+
+## Slice 3 notes — PTM report (as built)
+
+* **One batch load per request.** `ptm_service._context` loads marks, members
+  and the day ledger for the whole batch once; the batch summary and a
+  whole-batch generate reuse it, so 100+ students stay a handful of queries.
+* **Attendance basis.** Class attendance (biometric day ledger) when the
+  student has any rows in the period; otherwise test attendance, with a note
+  on the report (PRD §5.7). The flag's "why" names the basis.
+* **Parent View is redacted on the server** (`view=parent`), and the PDF is
+  rendered only from that redacted view: no other students' names, no flag
+  colour/rule, no private notes (notes reach the PDF only via the opt-in toggle).
+* **Snapshots + fingerprints** as in slice 2: "Outdated — regenerate" also
+  fires when a *new* test with results lands inside the report period.
+  Regenerate keeps the teacher's talking point, notes, outcome and state.
+* **Workflow:** Generated → Shared (admin → a teacher assigned to the batch;
+  appears under "Shared with me") → Discussed (outcome recorded). Access is
+  re-checked against the batch on every read, so unassigning a teacher removes
+  their access to reports shared earlier.
+* **Deliberately deferred:** the optional "teacher requests need admin
+  approval" setting (PRD default is off for assigned batches) and a background
+  job for very large batch PDFs. Batch generate/print is capped at 250 per
+  call and rendered synchronously (move to a Celery job if prod timings say so).

@@ -722,8 +722,11 @@ def day_report_xlsx(
     return _xlsx_bytes(wb)
 
 
-async def render_html_to_pdf(doc_html: str, *, landscape: bool = False) -> bytes:
-    """Headless Chromium HTML -> PDF (same engine as the paper PDFs)."""
+async def render_html_to_pdf(doc_html: str, *, landscape: bool = False, footer_html: str | None = None) -> bytes:
+    """Headless Chromium HTML -> PDF (same engine as the paper PDFs).
+
+    ``footer_html`` (optional) is a Chromium footer template; it may use
+    ``<span class="pageNumber"></span>`` / ``totalPages`` for page numbers."""
     from playwright.async_api import async_playwright
 
     async with async_playwright() as p:
@@ -731,11 +734,16 @@ async def render_html_to_pdf(doc_html: str, *, landscape: bool = False) -> bytes
         try:
             page = await browser.new_page()
             await page.set_content(doc_html, wait_until="networkidle")
+            extra = {}
+            if footer_html:
+                extra = {"display_header_footer": True, "header_template": "<span></span>",
+                         "footer_template": footer_html}
             return await page.pdf(
                 format="A4",
                 landscape=landscape,
                 print_background=True,
-                margin={"top": "12mm", "right": "10mm", "bottom": "12mm", "left": "10mm"},
+                margin={"top": "12mm", "right": "10mm", "bottom": "16mm" if footer_html else "12mm", "left": "10mm"},
+                **extra,
             )
         finally:
             await browser.close()
