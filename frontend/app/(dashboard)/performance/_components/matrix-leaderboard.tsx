@@ -4,7 +4,8 @@ import { Fragment, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import type { MatrixLeaderboard, MatrixRow } from "../_schemas/performance";
-import { movementText } from "../_lib/matrix";
+import { movementText, progressYMax } from "../_lib/matrix";
+import { LineChart } from "./charts";
 import { marksText, shortDate } from "./shared";
 
 function scoreText(lb: MatrixLeaderboard, r: MatrixRow) {
@@ -198,6 +199,21 @@ export function MatrixLeaderboardView({ lb }: { lb: MatrixLeaderboard }) {
         {lb.participation_min !== null && ` A group can win only if its members attended at least ${lb.participation_min}% of member-test slots.`}
         {" "}Ties: higher % of max, then member attendance, then the latest test; still tied = joint winners.
       </p>
+      {lb.tests.length >= 2 && lb.rows.some((r) => r.progress?.length) && (
+        <section className="flex flex-col gap-1" aria-label="Group progress">
+          <h3 className="text-sm font-medium">Group progress</h3>
+          <p className="text-xs text-muted-foreground">
+            {lb.mode === "B" ? "Pooled score % after each test." : "Running total of marks after each test."}
+          </p>
+          <LineChart
+            ariaLabel="Cumulative group score after each test"
+            labels={lb.tests.map((t) => shortDate(t.date) || t.name)}
+            series={lb.rows.map((r) => ({ name: `${r.emoji ?? ""} ${r.name}`.trim(), values: r.progress ?? [], color: r.color ?? undefined }))}
+            yMax={progressYMax(lb)}
+            showAb={false}
+          />
+        </section>
+      )}
       {lb.excluded_tests.length > 0 && (
         <p className="text-xs text-[oklch(0.5_0.13_75)]">
           Left out (results not uploaded): {lb.excluded_tests.map((t) => t.name).join(", ")}.

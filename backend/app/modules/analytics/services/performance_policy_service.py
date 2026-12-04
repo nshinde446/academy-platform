@@ -28,6 +28,9 @@ VIEW_ROLES = sorted(ADMIN_ROLES | {"teacher", "floor_coordinator"})
 
 DEFAULT_MODE = "B"
 DEFAULT_MIN_RANK_ATTENDANCE = 50.0
+DEFAULT_PTM_REQUEST_APPROVAL = False   # PRD 5.3: optional, default off
+DEFAULT_MATRIX_AUTO_CLOSE_DAYS = 3     # grace after month end; 0 = admin closes by hand
+MAX_MATRIX_AUTO_CLOSE_DAYS = 31
 DEFAULT_THRESHOLDS: dict[str, float] = {
     "attendance_high": 85.0,
     "attendance_medium": 70.0,
@@ -102,7 +105,9 @@ class EffectivePolicy:
     min_rank_attendance_pct: float
     priority_subjects: list[str]
     thresholds: dict[str, float]
-    sources: dict[str, str] = field(default_factory=dict)  # field -> "default" | "global" | "batch" | "list" | "competition"
+    sources: dict[str, str] = field(default_factory=dict)
+    ptm_request_approval: bool = DEFAULT_PTM_REQUEST_APPROVAL
+    matrix_auto_close_days: int = DEFAULT_MATRIX_AUTO_CLOSE_DAYS  # field -> "default" | "global" | "batch" | "list" | "competition"
 
     @property
     def mode_label(self) -> str:
@@ -119,6 +124,8 @@ class EffectivePolicy:
             "priority_subjects": self.priority_subjects,
             "thresholds": self.thresholds,
             "sources": self.sources,
+            "ptm_request_approval": self.ptm_request_approval,
+            "matrix_auto_close_days": self.matrix_auto_close_days,
         }
 
 
@@ -138,6 +145,11 @@ def _apply(eff: EffectivePolicy, row: PerformancePolicy | None, source: str) -> 
         if k in DEFAULT_THRESHOLDS and v is not None:
             eff.thresholds[k] = float(v)
             eff.sources[f"thresholds.{k}"] = source
+    if source == "global":  # academy-wide workflow options never vary per batch
+        if row.ptm_request_approval is not None:
+            eff.ptm_request_approval = bool(row.ptm_request_approval)
+        if row.matrix_auto_close_days is not None:
+            eff.matrix_auto_close_days = int(row.matrix_auto_close_days)
 
 
 async def resolve(
@@ -189,7 +201,19 @@ def _validate(payload: dict) -> dict:
                 raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"{k} must be 0–100")
             clean[k] = float(v)
         out["thresholds"] = clean or None
+    if "ptm_request_approval" in payload:
+        v = payload["ptm_request_approval"]
+        out["ptm_request_approval"] = None if v is None else bool(v)
+    if "matrix_auto_close_days" in payload:
+        v = payload["matrix_auto_close_days"]
+        if v is not None and not (0 <= int(v) <= MAX_MATRIX_AUTO_CLOSE_DAYS):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                f"Auto-close must be 0–{MAX_MATRIX_AUTO_CLOSE_DAYS} days (0 = close by hand)")
+        out["matrix_auto_close_days"] = None if v is None else int(v)
     return out
+
+
+WORKFLOW_OPTIONS = ("ptm_request_approval", "matrix_auto_close_days")
 
 
 async def save_policy(
@@ -199,6 +223,9 @@ async def save_policy(
     """Create/update the global (batch_id None) or a batch override row. Changing
     the mode never touches stored marks — only how they are calculated."""
     data = _validate(payload)
+    if batch_id is not None and any(k in data for k in WORKFLOW_OPTIONS):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "Request approval and auto-close are academy-wide settings, not per batch")
     if batch_id is not None and not await repo.batches(session, branch_id, [batch_id]):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Batch not found")
     row = await repo.policy_row(session, branch_id, batch_id)

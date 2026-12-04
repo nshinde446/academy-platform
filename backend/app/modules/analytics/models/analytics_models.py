@@ -102,6 +102,9 @@ class PerformancePolicy(BaseModel):
     # attendance_high/medium, trend_flat_pp, ptm_attendance_low,
     # ptm_falling_pp, matrix_participation_pct
     thresholds: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Academy-wide workflow options (global row only; null = default).
+    ptm_request_approval: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    matrix_auto_close_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class CompiledRankList(BaseModel):
@@ -197,6 +200,7 @@ class MatrixCompetition(BaseModel):
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     closed_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id"), nullable=True)
     result: Mapped[dict | None] = mapped_column(JSON, nullable=True)   # frozen leaderboard + winners
+    reminded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # month-end nudge sent
 
 
 class MatrixGroup(BaseModel):
@@ -226,3 +230,47 @@ class MatrixMember(BaseModel):
     student_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("students.id"), nullable=False)
     counts_from: Mapped[date | None] = mapped_column(Date, nullable=True)
     counts_until: Mapped[date | None] = mapped_column(Date, nullable=True)
+
+
+class PtmRequest(BaseModel):
+    """A teacher's request for PTM reports, used when the academy turns on
+    request approval (PRD 5.3). Approval generates the reports and shares them
+    with the requester; a batch-sized request runs as a background job."""
+
+    __tablename__ = "ptm_requests"
+
+    branch_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("branch.id"), nullable=False, index=True)
+    batch_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("batches.id"), nullable=False, index=True)
+    student_ids: Mapped[list] = mapped_column(JSON, nullable=False, default=list)  # [] = whole batch
+    period_from: Mapped[date] = mapped_column(Date, nullable=False)
+    period_to: Mapped[date] = mapped_column(Date, nullable=False)
+    requested_by: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id"), nullable=False, index=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    state: Mapped[str] = mapped_column(String(12), nullable=False, default="REQUESTED")
+    decided_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id"), nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    decision_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    report_ids: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    job_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+
+
+class PerfJob(BaseModel):
+    """A background job of the Performance suite (bulk PTM generation + PDF).
+    Progress is ``done/total``; the finished file lives in storage under
+    ``storage_key`` and expires after a few days."""
+
+    __tablename__ = "perf_jobs"
+
+    branch_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("branch.id"), nullable=False, index=True)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    params: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    state: Mapped[str] = mapped_column(String(10), nullable=False, default="QUEUED")
+    phase: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    total: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    done: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    storage_key: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    file_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

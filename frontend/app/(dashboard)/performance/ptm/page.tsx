@@ -12,20 +12,26 @@ import { Input } from "@/components/ui/input";
 import { TableSkeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { FlagBadge } from "../_components/ptm-report";
+import { JobRow, RequestsTable } from "../_components/ptm-workflow";
 import { fmtDate } from "../_components/shared";
-import { usePtmList } from "../_hooks/use-performance";
+import { usePerfJobs, usePerfMe, usePtmList, usePtmRequests } from "../_hooks/use-performance";
 import { STATE_LABEL } from "../_lib/ptm";
 import type { PtmState } from "../_schemas/performance";
 
 export default function PtmHomePage() {
   const { branchId } = useBranchId();
-  const [tab, setTab] = useState<"all" | "inbox">("all");
+  const [tab, setTab] = useState<"all" | "inbox" | "requests" | "jobs">("all");
   const [state, setState] = useState<PtmState | "">("");
   const [filter, setFilter] = useState("");
   const all = usePtmList(branchId);
   const inbox = usePtmList(branchId, { inbox: true });
   const q = tab === "inbox" ? inbox : all;
   const unseen = (inbox.data ?? []).filter((r) => r.state === "SHARED").length;
+  const me = usePerfMe(branchId);
+  const requests = usePtmRequests(branchId);
+  const jobs = usePerfJobs(branchId);
+  const pending = (requests.data ?? []).filter((r) => r.state === "REQUESTED").length;
+  const showRequests = !!me.data?.ptm_request_approval || (requests.data ?? []).length > 0;
 
   const rows = useMemo(() => {
     const f = filter.trim().toLowerCase();
@@ -60,7 +66,16 @@ export default function PtmHomePage() {
           <Button size="sm" role="tab" aria-selected={tab === "inbox"} variant={tab === "inbox" ? "default" : "secondary"} onClick={() => setTab("inbox")}>
             Shared with me{unseen > 0 && <Badge className="ml-1">{unseen}</Badge>}
           </Button>
+          {showRequests && (
+            <Button size="sm" role="tab" aria-selected={tab === "requests"} variant={tab === "requests" ? "default" : "secondary"} onClick={() => setTab("requests")}>
+              Requests{pending > 0 && <Badge className="ml-1">{pending}</Badge>}
+            </Button>
+          )}
+          <Button size="sm" role="tab" aria-selected={tab === "jobs"} variant={tab === "jobs" ? "default" : "secondary"} onClick={() => setTab("jobs")}>
+            Background PDFs
+          </Button>
         </div>
+        {(tab === "all" || tab === "inbox") && (<>
         <select
           value={state}
           onChange={(e) => setState(e.target.value as PtmState | "")}
@@ -75,8 +90,33 @@ export default function PtmHomePage() {
           ))}
         </select>
         <Input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Student or batch" className="h-8 w-full sm:w-56" aria-label="Filter reports" />
+        </>)}
       </div>
-      {q.isError ? (
+      {tab === "requests" ? (
+        requests.isError ? (
+          <ErrorState title="Could not load requests" onRetry={() => requests.refetch()} />
+        ) : requests.isLoading ? (
+          <TableSkeleton rows={4} />
+        ) : (
+          <RequestsTable rows={requests.data ?? []} isAdmin={!!me.data?.is_admin} branchId={branchId} />
+        )
+      ) : tab === "jobs" ? (
+        jobs.isError ? (
+          <ErrorState title="Could not load background PDFs" onRetry={() => jobs.refetch()} />
+        ) : jobs.isLoading ? (
+          <TableSkeleton rows={3} />
+        ) : (jobs.data ?? []).length === 0 ? (
+          <div className="rounded-md border border-dashed p-8 text-center text-sm text-muted-foreground">
+            No background PDFs yet. Generating reports for a large batch runs here, with a download link when ready.
+          </div>
+        ) : (
+          <div className="flex flex-col gap-2">
+            {(jobs.data ?? []).map((j) => (
+              <JobRow key={j.id} job={j} branchId={branchId} />
+            ))}
+          </div>
+        )
+      ) : q.isError ? (
         <ErrorState title="Could not load reports" onRetry={() => q.refetch()} />
       ) : q.isLoading ? (
         <TableSkeleton rows={6} />

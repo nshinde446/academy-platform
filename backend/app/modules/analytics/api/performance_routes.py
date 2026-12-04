@@ -24,7 +24,10 @@ from app.modules.analytics.schemas.analytics_schemas import (
     MatrixSettingsRequest,
     PerformancePolicyUpdate,
     PtmGenerateRequest,
+    PtmJobCreate,
     PtmPdfRequest,
+    PtmRequestCreate,
+    PtmRequestDecision,
     PtmShareRequest,
     PtmUpdateRequest,
 )
@@ -32,7 +35,8 @@ from app.modules.analytics.services import compiled_rank_export as cexport
 from app.modules.analytics.services import compiled_rank_service as crs
 from app.modules.analytics.services import matrix_export
 from app.modules.analytics.services import matrix_service as mx
-from app.modules.analytics.services import ptm_export
+from app.modules.analytics.services import perf_job_service as jobs
+from app.modules.analytics.services import ptm_request_service as ptm_req
 from app.modules.analytics.services import ptm_service as ptm
 from app.modules.analytics.services import performance_policy_service as pol
 from app.modules.analytics.services import performance_service as svc
@@ -48,9 +52,19 @@ async def _scope(current_user: dict = Depends(_viewer), session: AsyncSession = 
 
 
 @router.get("/me")
-async def me(scope: pol.PerfScope = Depends(_scope)):
+async def me(
+    branch_id: uuid.UUID | None = Query(None),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
     """What the caller may do (drives which cards/buttons the UI shows)."""
-    return {"is_admin": scope.is_admin, "batch_ids": scope.filter()}
+    out = {"is_admin": scope.is_admin, "batch_ids": scope.filter()}
+    if branch_id is not None:
+        eff = await pol.resolve(session, branch_id)
+        out |= {"ptm_request_approval": eff.ptm_request_approval,
+                "matrix_auto_close_days": eff.matrix_auto_close_days,
+                "background_from": jobs.BACKGROUND_FROM}
+    return out
 
 
 @router.get("/batches")
@@ -337,22 +351,15 @@ async def ptm_list(
     return await ptm.list_reports(session, scope, branch_id, batch_id=batch_id, student_id=student_id, inbox=inbox)
 
 
+def _pdf_response(data: bytes, filename: str) -> Response:
+    return Response(data, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
 async def _ptm_pdf(session, scope, branch_id, ids: list[uuid.UUID], cover: bool) -> Response:
     rows = await ptm.rows_for_pdf(session, scope, branch_id, ids)
-    reports = [
-        (ptm.parent_view(r.snapshot or {}, r, for_pdf=True), ptm.report_code(r.id), r.generated_at.isoformat())
-        for r in rows
-    ]
-    first = rows[0].snapshot or {}
-    cov = None
-    if cover and len(rows) > 1:
-        cov = {"batch": first.get("batch", {}).get("name"), "from": first.get("period", {}).get("from"),
-               "to": first.get("period", {}).get("to"), "mode_label": first.get("mode_label")}
-    data = await ptm_export.pdf(reports, brand=get_settings().ACADEMY_BRAND_NAME, cover=cov)
-    name = (cexport.safe_filename(first.get("student", {}).get("name", "PTM")) if len(rows) == 1
-            else cexport.safe_filename(f"PTM_{first.get('batch', {}).get('name', 'batch')}"))
-    return Response(data, media_type="application/pdf",
-                    headers={"Content-Disposition": f'attachment; filename="{name}_PTM.pdf"'})
+    data, name = await ptm.pdf_bytes(rows, cover=cover)
+    return _pdf_response(data, name)
 
 
 @router.post("/ptm/pdf")
@@ -363,6 +370,105 @@ async def ptm_batch_pdf(
     session: AsyncSession = Depends(get_db),
 ):
     return await _ptm_pdf(session, scope, branch_id, body.report_ids, body.cover)
+
+
+# PTM requests (approval workflow) and background jobs. Registered before
+# /ptm/{report_id} so "requests"/"jobs" are never parsed as a report id.
+
+
+@router.get("/ptm/requests")
+async def ptm_requests(
+    branch_id: uuid.UUID = Query(...),
+    state: str | None = Query(None),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await ptm_req.list_requests(session, scope, branch_id, state)
+
+
+@router.post("/ptm/requests")
+async def ptm_request_create(
+    body: PtmRequestCreate,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    start, end = await ptm.period(session, branch_id, body.preset, body.date_from, body.date_to)
+    return await ptm_req.create(session, scope, branch_id, body.batch_id, body.student_ids, start, end, body.reason)
+
+
+@router.post("/ptm/requests/{request_id}/approve")
+async def ptm_request_approve(
+    request_id: uuid.UUID,
+    body: PtmRequestDecision,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await ptm_req.approve(session, scope, branch_id, request_id, body.note)
+
+
+@router.post("/ptm/requests/{request_id}/reject")
+async def ptm_request_reject(
+    request_id: uuid.UUID,
+    body: PtmRequestDecision,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await ptm_req.reject(session, scope, branch_id, request_id, body.note)
+
+
+@router.post("/ptm/requests/{request_id}/cancel")
+async def ptm_request_cancel(
+    request_id: uuid.UUID,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await ptm_req.cancel(session, scope, branch_id, request_id)
+
+
+@router.get("/ptm/jobs")
+async def ptm_jobs(
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await jobs.list_jobs(session, scope, branch_id)
+
+
+@router.post("/ptm/jobs", status_code=status.HTTP_202_ACCEPTED)
+async def ptm_job_create(
+    body: PtmJobCreate,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    start, end = await ptm.period(session, branch_id, body.preset, body.date_from, body.date_to)
+    return await jobs.create_ptm_job(session, scope, branch_id, body.batch_id, body.student_ids, start, end,
+                                     cover=body.cover)
+
+
+@router.get("/ptm/jobs/{job_id}")
+async def ptm_job_get(
+    job_id: uuid.UUID,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await jobs.get(session, scope, branch_id, job_id)
+
+
+@router.get("/ptm/jobs/{job_id}/download")
+async def ptm_job_download(
+    job_id: uuid.UUID,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    data, name = await jobs.download(session, scope, branch_id, job_id)
+    return _pdf_response(data, name)
 
 
 @router.get("/ptm/{report_id}")

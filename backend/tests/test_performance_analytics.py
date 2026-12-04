@@ -223,4 +223,6 @@ async def test_admin_api_policy_roundtrip(db_session, seed_data, client):
     r = await client.delete(f"/api/v1/performance/policy/batches/{bid}", params=p, cookies=admin_cookie)
     assert r.json()["batch_overrides"] == []
     r = await client.get("/api/v1/performance/me", params=p, cookies=admin_cookie)
-    assert r.json() == {"is_admin": True, "batch_ids": None}
+    me = r.json()
+    assert me["is_admin"] is True and me["batch_ids"] is None
+    assert me["ptm_request_approval"] is False and me["matrix_auto_close_days"] == 3

@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Bell } from "lucide-react";
+import { notificationHref } from "@/lib/notification-links";
 import apiClient from "@/services/api-client";
 
 interface Notification {
@@ -24,6 +26,7 @@ export function NotificationBell() {
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<Notification[]>([]);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const router = useRouter();
 
   // Poll the unread count.
   useEffect(() => {
@@ -79,6 +82,15 @@ export function NotificationBell() {
     }
   }
 
+  async function openItem(n: Notification) {
+    const href = notificationHref(n);
+    void markRead(n);
+    if (href) {
+      setOpen(false);
+      router.push(href);
+    }
+  }
+
   async function markRead(n: Notification) {
     if (n.is_read) return;
     try {
@@ -122,7 +134,7 @@ export function NotificationBell() {
               {items.map((n) => (
                 <li key={n.id}>
                   <button
-                    onClick={() => markRead(n)}
+                    onClick={() => openItem(n)}
                     className={`flex w-full flex-col items-start gap-0.5 border-b px-3 py-2 text-left text-xs transition-colors hover:bg-muted ${
                       n.is_read ? "opacity-60" : "font-medium"
                     }`}

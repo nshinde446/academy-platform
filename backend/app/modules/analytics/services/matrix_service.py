@@ -16,6 +16,7 @@ from __future__ import annotations
 import random
 import re
 import uuid
+from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import HTTPException, status
@@ -27,6 +28,7 @@ from app.modules.analytics.services import performance_data as pdata
 from app.modules.analytics.services import performance_engine as pe
 from app.modules.analytics.services import performance_policy_service as pol
 from app.modules.audit.services import audit_service
+from app.modules.teacher_portal.services.workflow_common import notify
 
 NAME_POOL = (
     "Thunder Tigers", "Brain Blasters", "Quantum Quokkas", "Formula Fighters", "Mad Mathletes",
@@ -581,6 +583,10 @@ async def leaderboard(session: AsyncSession, c: MatrixCompetition) -> dict:
             ms = [(mm, res) for mm, res in members_by_group[g.id]]
             ta = [pe.aggregate([t], res) for _, res in ms]
             per_test.append(pe.r2(pe.group_score(ta, c.absent_mode, participation_min=0).score) if ta else None)
+        progress = []
+        for i in range(len(tests)):
+            cum = [pe.aggregate(tests[: i + 1], res) for _, res in members_by_group[g.id]]
+            progress.append(pe.r2(pe.group_score(cum, c.absent_mode, participation_min=0).score) if cum else None)
         rows.append({
             "group_id": g.id, "name": g.name, "emoji": g.emoji, "color": g.color,
             "rank": rk, "previous_rank": pr,
@@ -590,7 +596,7 @@ async def leaderboard(session: AsyncSession, c: MatrixCompetition) -> dict:
             "attended_slots": s.attended_slots, "total_slots": s.total_slots,
             "participation_pct": pe.r1(s.participation_pct),
             "eligible": s.eligible, "reason": s.reason,
-            "members": mem, "per_test": per_test,
+            "members": mem, "per_test": per_test, "progress": progress,
         })
     rows.sort(key=lambda r: (r["rank"] is None, r["rank"] or 0, -(r["score"] or 0), r["name"].lower()))
     return {
@@ -622,18 +628,73 @@ async def close(session: AsyncSession, scope: pol.PerfScope, branch_id: uuid.UUI
     when still tied after every tie-breaker."""
     c = await _comp(session, scope, branch_id, comp_id)
     _require_state(c, "ACTIVE")
+    await _finalize(session, c, scope.user_id, auto=False)
+    return await get(session, scope, branch_id, comp_id)
+
+
+async def _finalize(session: AsyncSession, c: MatrixCompetition, actor: uuid.UUID | None, *, auto: bool) -> list[dict]:
+    """Freeze the leaderboard and declare winner(s). ``actor`` None = automatic close."""
     lb = await leaderboard(session, c)
     winners = [r for r in lb["rows"] if r["rank"] == 1]
     c.result = _jsonable({**lb, "winner_groups": [{
         "group_id": r["group_id"], "name": r["name"], "emoji": r["emoji"], "color": r["color"],
         "score": r["score"], "pct_of_max": r["pct_of_max"],
         "members": [{"name": m["name"], "roll": m["roll"]} for m in r["members"]],
-    } for r in winners], "declared_at": datetime.now(timezone.utc)})
-    c.state, c.closed_at, c.closed_by, c.updated_by = "CLOSED", datetime.now(timezone.utc), scope.user_id, scope.user_id
+    } for r in winners], "declared_at": datetime.now(timezone.utc), "auto_closed": auto})
+    c.state, c.closed_at, c.closed_by, c.updated_by = "CLOSED", datetime.now(timezone.utc), actor, actor
     await session.flush()
-    await _audit(session, scope, c, "UPDATE", old={"state": "ACTIVE"},
-                 new={"state": "CLOSED", "winners": [r["name"] for r in winners]})
-    return await get(session, scope, branch_id, comp_id)
+    await audit_service.log_action(
+        session, user_id=actor, action="UPDATE", table_name="matrix_competitions", record_id=c.id,
+        old_values={"state": "ACTIVE"},
+        new_values={"state": "CLOSED", "auto": auto, "winners": [r["name"] for r in winners]}, branch_id=c.branch_id,
+    )
+    return winners
+
+
+def auto_close_on(c: MatrixCompetition, days: int) -> date | None:
+    """The day an ACTIVE competition closes by itself (None = manual only)."""
+    return c.end_date + timedelta(days=days + 1) if days > 0 else None
+
+
+async def _recipients(c: MatrixCompetition) -> list[uuid.UUID]:
+    return [u for u in dict.fromkeys([c.teacher_user_id, c.created_by]) if u]
+
+
+async def month_end_sweep(session: AsyncSession, today_for: Callable[[uuid.UUID], date]) -> dict:
+    """Hourly: remind once when the competition period ends, and close
+    competitions whose grace period has passed (``matrix_auto_close_days``;
+    0 = the admin closes by hand). ``today_for(branch_id)`` gives the branch's
+    local date."""
+    reminded = closed = 0
+    days_by_branch: dict[uuid.UUID, int] = {}
+    batch_names: dict[uuid.UUID, str] = {}
+    for c in await repo.active_competitions(session):
+        if c.branch_id not in days_by_branch:
+            days_by_branch[c.branch_id] = (await pol.resolve(session, c.branch_id)).matrix_auto_close_days
+        days = days_by_branch[c.branch_id]
+        today = today_for(c.branch_id)
+        if today < c.end_date:
+            continue
+        if c.batch_id not in batch_names:
+            batch_names.update(dict(await repo.batches(session, c.branch_id, [c.batch_id])))
+        label = f"MATRIX {batch_names.get(c.batch_id, '')} · {c.month.strftime('%B %Y')}"
+        due = auto_close_on(c, days)
+        if due is not None and today >= due:
+            winners = await _finalize(session, c, None, auto=True)
+            msg = (f"{label} closed automatically — winner: {' & '.join(w['name'] for w in winners)}"
+                   if winners else f"{label} closed automatically — no group met the rules")
+            for u in await _recipients(c):
+                await notify(session, branch_id=c.branch_id, user_id=u, record_type="matrix", record_id=c.id, message=msg)
+            closed += 1
+        elif c.reminded_at is None:
+            msg = (f"{label} has ended. It closes automatically on {due.strftime('%d %b')} — add any late test before then."
+                   if due else f"{label} has ended — close it to declare the winner.")
+            for u in await _recipients(c):
+                await notify(session, branch_id=c.branch_id, user_id=u, record_type="matrix", record_id=c.id, message=msg)
+            c.reminded_at = datetime.now(timezone.utc)
+            reminded += 1
+    await session.flush()
+    return {"reminded": reminded, "closed": closed}
 
 
 async def reopen(session: AsyncSession, scope: pol.PerfScope, branch_id: uuid.UUID, comp_id: uuid.UUID,
@@ -646,6 +707,7 @@ async def reopen(session: AsyncSession, scope: pol.PerfScope, branch_id: uuid.UU
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Give a reason for reopening (5+ characters)")
     old_w = [w["name"] for w in (c.result or {}).get("winner_groups", [])]
     c.state, c.result, c.closed_at, c.closed_by, c.updated_by = "ACTIVE", None, None, None, scope.user_id
+    c.reminded_at = None
     await session.flush()
     await _audit(session, scope, c, "UPDATE", old={"state": "CLOSED", "winners": old_w},
                  new={"state": "ACTIVE", "reopened": True, "reason": reason[:500]})
@@ -687,6 +749,9 @@ async def get(session: AsyncSession, scope: pol.PerfScope, branch_id: uuid.UUID,
         **_summary(c, batch_names, names),
         **await _groups_state(session, c),
         "closed_by_name": names.get(c.closed_by) if c.closed_by else None,
+        "auto_closed": bool((c.result or {}).get("auto_closed")),
+        "auto_close_on": (auto_close_on(c, (await pol.resolve(session, branch_id)).matrix_auto_close_days)
+                          if c.state == "ACTIVE" else None),
         "can_admin": scope.is_admin,
         "can_edit_groups": c.state == "DRAFT",
     }

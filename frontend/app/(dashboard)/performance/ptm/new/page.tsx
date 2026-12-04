@@ -10,12 +10,22 @@ import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { PromptDialog } from "@/components/ui/prompt-dialog";
 import { TableSkeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/components/ui/toast";
 import { FlagBadge } from "../../_components/ptm-report";
+import { JobProgress } from "../../_components/ptm-workflow";
 import { DataWarnings, localISO, pctText } from "../../_components/shared";
-import { downloadPtmPdf, useGeneratePtm, usePerfBatches, usePtmSummary } from "../../_hooks/use-performance";
-import { FLAG_META, type PeriodChoice, periodError, periodParams, STATE_LABEL } from "../../_lib/ptm";
+import {
+  downloadPtmPdf,
+  useCreatePtmJob,
+  useCreatePtmRequest,
+  useGeneratePtm,
+  usePerfBatches,
+  usePerfMe,
+  usePtmSummary,
+} from "../../_hooks/use-performance";
+import { FLAG_META, type PeriodChoice, periodError, periodParams, runsInBackground, STATE_LABEL } from "../../_lib/ptm";
 import type { FlagColor, PtmSummary } from "../../_schemas/performance";
 
 export default function NewPtmPage() {
@@ -32,12 +42,24 @@ export default function NewPtmPage() {
   const [generated, setGenerated] = useState<PtmSummary[] | null>(null);
   const [cover, setCover] = useState(true);
   const [printing, setPrinting] = useState(false);
+  const [jobId, setJobId] = useState<string | null>(null);
+  const [requestFor, setRequestFor] = useState<string[] | null>(null); // [] = whole batch
+  const me = usePerfMe(branchId);
+  const needsRequest = !!me.data && !me.data.is_admin && !!me.data.ptm_request_approval;
+  const job = useCreatePtmJob(branchId);
+  const request = useCreatePtmRequest(branchId);
 
   const perr = periodError(choice, from, to);
   const period = periodParams(choice, from, to);
   const summary = usePtmSummary(branchId, perr ? "" : batchId, period);
   const gen = useGeneratePtm(branchId);
   const students = useMemo(() => summary.data?.students ?? [], [summary.data]);
+  const busy = gen.isPending || job.isPending || request.isPending;
+  const verb = needsRequest
+    ? "Request"
+    : runsInBackground(selected.size || students.length, me.data?.background_from)
+      ? "Generate + PDF"
+      : "Generate";
 
   function toggle(id: string) {
     setSelected((s) => {
@@ -49,6 +71,23 @@ export default function NewPtmPage() {
   }
 
   async function generate(ids: string[] | null) {
+    const count = ids?.length ?? students.length;
+    if (needsRequest) {
+      setRequestFor(ids ?? []);
+      return;
+    }
+    if (runsInBackground(count, me.data?.background_from)) {
+      try {
+        const j = await job.mutateAsync({ batch_id: batchId, ...(ids ? { student_ids: ids } : {}), ...period, cover });
+        setJobId(j.id);
+        setGenerated(null);
+        setSelected(new Set());
+        toast.success("Started in the background", "You can leave this page — you'll be notified when the PDF is ready.");
+      } catch (e) {
+        toast.error("Could not start", apiErrorMessage(e, "Try again."));
+      }
+      return;
+    }
     try {
       const out = await gen.mutateAsync({ batch_id: batchId, ...(ids ? { student_ids: ids } : {}), ...period });
       if (out.length === 1) {
@@ -141,6 +180,15 @@ export default function NewPtmPage() {
         </CardContent>
       </Card>
 
+      {jobId && (
+        <div className="flex flex-col gap-1">
+          <p className="text-sm text-muted-foreground">
+            Generating reports and the PDF in the background. It also appears under PTM reports → Background PDFs.
+          </p>
+          <JobProgress jobId={jobId} branchId={branchId} />
+        </div>
+      )}
+
       {generated && (
         <Card>
           <CardContent className="flex flex-wrap items-center justify-between gap-3 p-4 text-sm">
@@ -168,6 +216,11 @@ export default function NewPtmPage() {
       ) : summary.data ? (
         <div className="flex flex-col gap-3">
           <DataWarnings warnings={summary.data.warnings} />
+          {needsRequest && (
+            <p className="rounded-md border bg-muted/40 p-2 text-xs text-muted-foreground">
+              Your academy asks an admin to approve PTM reports. Send a request — the reports arrive in “Shared with me” once approved.
+            </p>
+          )}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2 text-sm">
               {(Object.keys(FLAG_META) as FlagColor[]).map((c) => (
@@ -177,12 +230,17 @@ export default function NewPtmPage() {
               ))}
               <span className="text-xs text-muted-foreground">· {summary.data.tests} tests · {summary.data.mode_label}</span>
             </div>
-            <div className="flex gap-2">
-              <Button size="sm" variant="secondary" disabled={!selected.size || gen.isPending} onClick={() => generate([...selected])}>
-                Generate for {selected.size || "selected"}
+            <div className="flex flex-wrap items-center gap-2">
+              {!needsRequest && runsInBackground(selected.size || students.length, me.data?.background_from) && (
+                <label className="flex items-center gap-1.5 text-xs">
+                  <input type="checkbox" checked={cover} onChange={(e) => setCover(e.target.checked)} /> Cover page
+                </label>
+              )}
+              <Button size="sm" variant="secondary" disabled={!selected.size || busy} onClick={() => generate([...selected])}>
+                {verb} for {selected.size || "selected"}
               </Button>
-              <Button size="sm" disabled={!students.length || gen.isPending} onClick={() => generate(null)}>
-                {gen.isPending ? "Generating…" : `Generate for all ${students.length}`}
+              <Button size="sm" disabled={!students.length || busy} onClick={() => generate(null)}>
+                {gen.isPending ? "Generating…" : `${verb} for all ${students.length}`}
               </Button>
             </div>
           </div>
@@ -249,6 +307,31 @@ export default function NewPtmPage() {
           </div>
         </div>
       ) : null}
+
+      <PromptDialog
+        open={requestFor !== null}
+        onOpenChange={(o) => !o && setRequestFor(null)}
+        title={`Request PTM reports${requestFor && requestFor.length ? ` for ${requestFor.length} student${requestFor.length === 1 ? "" : "s"}` : " for the whole batch"}?`}
+        description="An admin approves the request; the reports then appear in “Shared with me” and you're notified."
+        label="Note for the admin (optional)"
+        placeholder="e.g. PTM on Saturday 10 am"
+        confirmLabel="Send request"
+        onConfirm={async (reason) => {
+          try {
+            await request.mutateAsync({
+              batch_id: batchId,
+              ...(requestFor && requestFor.length ? { student_ids: requestFor } : {}),
+              ...period,
+              ...(reason ? { reason } : {}),
+            });
+            toast.success("Request sent", "You'll be notified when an admin approves it.");
+            setSelected(new Set());
+            setRequestFor(null);
+          } catch (e) {
+            toast.error("Could not send", apiErrorMessage(e, "Try again."));
+          }
+        }}
+      />
     </div>
   );
 }

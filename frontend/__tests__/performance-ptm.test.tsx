@@ -73,16 +73,27 @@ vi.mock("next/link", () => ({
 }));
 vi.mock("@/store/user-store", () => ({ useBranchId: () => ({ branchId: "br1", isResolving: false }) }));
 vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }) }));
+const jobMut = vi.fn();
+const reqMut = vi.fn();
+let me: Record<string, unknown> = {};
 vi.mock("@/app/(dashboard)/performance/_hooks/use-performance", () => ({
   usePerfBatches: () => ({ data: [{ batch_id: "b1", batch_name: "CET B1", students: 2, tests: 4 }] }),
   usePtmSummary: (_b: string, batchId: string) => ({ data: batchId ? SUMMARY : undefined, isLoading: false, isError: false }),
   useGeneratePtm: () => ({ mutateAsync: genMut, isPending: false }),
+  usePerfMe: () => ({ data: me }),
+  useCreatePtmJob: () => ({ mutateAsync: jobMut, isPending: false }),
+  useCreatePtmRequest: () => ({ mutateAsync: reqMut, isPending: false }),
+  usePerfJob: () => ({ data: undefined }),
+  downloadPerfJob: vi.fn(),
   downloadPtmPdf: vi.fn(),
 }));
 
 import NewPtmPage from "@/app/(dashboard)/performance/ptm/new/page";
 
 beforeEach(() => {
+  me = { is_admin: true, batch_ids: null, ptm_request_approval: false, background_from: 30 };
+  jobMut.mockReset();
+  reqMut.mockReset();
   genMut.mockReset();
   push.mockReset();
 });
@@ -159,5 +170,33 @@ describe("NewPtmPage", () => {
     expect(genMut).toHaveBeenCalledWith({ batch_id: "b1", preset: "1m" });
     expect(await screen.findByRole("button", { name: /Print all/ })).toBeInTheDocument();
     expect(push).not.toHaveBeenCalled();
+  });
+});
+
+describe("NewPtmPage workflow modes", () => {
+  it("sends a request instead of generating when approval is on (teacher)", async () => {
+    const user = userEvent.setup();
+    me = { is_admin: false, batch_ids: ["b1"], ptm_request_approval: true, background_from: 30 };
+    reqMut.mockResolvedValue({ id: "q1" });
+    render(<NewPtmPage />);
+    await user.selectOptions(screen.getByLabelText("Batch"), "b1");
+    expect(screen.getByText(/asks an admin to approve PTM reports/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Request for all 2" }));
+    await user.type(await screen.findByLabelText("Note for the admin (optional)"), "Saturday PTM");
+    await user.click(screen.getByRole("button", { name: "Send request" }));
+    expect(reqMut).toHaveBeenCalledWith({ batch_id: "b1", preset: "1m", reason: "Saturday PTM" });
+    expect(genMut).not.toHaveBeenCalled();
+  });
+
+  it("runs big batches as a background job with a cover page", async () => {
+    const user = userEvent.setup();
+    me = { is_admin: true, batch_ids: null, ptm_request_approval: false, background_from: 2 };
+    jobMut.mockResolvedValue({ id: "j1" });
+    render(<NewPtmPage />);
+    await user.selectOptions(screen.getByLabelText("Batch"), "b1");
+    await user.click(screen.getByRole("button", { name: "Generate + PDF for all 2" }));
+    expect(jobMut).toHaveBeenCalledWith({ batch_id: "b1", preset: "1m", cover: true });
+    expect(await screen.findByText(/Generating reports and the PDF in the background/)).toBeInTheDocument();
+    expect(genMut).not.toHaveBeenCalled();
   });
 });
