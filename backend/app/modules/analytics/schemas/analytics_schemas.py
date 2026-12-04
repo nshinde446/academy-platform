@@ -61,6 +61,8 @@ class PerformancePolicyUpdate(BaseModel):
     min_rank_attendance_pct: float | None = None
     priority_subjects: list[str] | None = None
     thresholds: dict[str, float | None] | None = None
+    ptm_request_approval: bool | None = None
+    matrix_auto_close_days: int | None = None
 
 
 class CompiledRankRequest(BaseModel):
@@ -147,3 +149,25 @@ class MatrixLateJoinerRequest(BaseModel):
 
 class MatrixReopenRequest(BaseModel):
     reason: str
+
+
+class PtmRequestCreate(BaseModel):
+    batch_id: uuid.UUID
+    student_ids: list[uuid.UUID] | None = None  # None/[] = whole batch
+    preset: str | None = None
+    date_from: date | None = None
+    date_to: date | None = None
+    reason: str | None = None
+
+
+class PtmRequestDecision(BaseModel):
+    note: str | None = None
+
+
+class PtmJobCreate(BaseModel):
+    batch_id: uuid.UUID
+    student_ids: list[uuid.UUID] | None = None  # None/[] = whole batch
+    preset: str | None = None
+    date_from: date | None = None
+    date_to: date | None = None
+    cover: bool = True

@@ -20,6 +20,8 @@ export interface EffectivePolicy {
   thresholds: Thresholds;
   sources: Record<string, string>;
   mode_source_label?: string;
+  ptm_request_approval?: boolean;
+  matrix_auto_close_days?: number;
 }
 
 export interface DataWarning {
@@ -45,6 +47,11 @@ export interface PersonPct {
 export interface PerfMe {
   is_admin: boolean;
   batch_ids: string[] | null;
+  /** Academy setting: teachers must request PTM reports (admin approves). */
+  ptm_request_approval?: boolean;
+  matrix_auto_close_days?: number;
+  /** At or above this many students, PTM generation + PDF runs in the background. */
+  background_from?: number;
 }
 
 export interface PerfBatch {
@@ -205,6 +212,8 @@ export interface PolicyUpdate {
   min_rank_attendance_pct?: number | null;
   priority_subjects?: string[] | null;
   thresholds?: Partial<Record<keyof Thresholds, number | null>> | null;
+  ptm_request_approval?: boolean | null;
+  matrix_auto_close_days?: number | null;
 }
 
 // ── Compiled rank list (Module 2) ──────────────────────────────────────────
@@ -500,6 +509,8 @@ export interface MatrixRow {
   reason: string | null;
   members: (MatrixPerson & { attended: number; conducted: number; total: number | null; pct: number | null; cells: CompiledCell[] })[];
   per_test: (number | null)[];
+  /** Cumulative group score after each test (for the progress chart). */
+  progress?: (number | null)[];
 }
 
 export interface MatrixLeaderboard {
@@ -557,6 +568,9 @@ export interface MatrixDetail extends MatrixSummary {
   can_admin: boolean;
   can_edit_groups: boolean;
   leaderboard: MatrixLeaderboard;
+  auto_closed?: boolean;
+  /** Day an active competition closes by itself (null = admin closes by hand). */
+  auto_close_on?: string | null;
 }
 
 export interface MatrixGroupDraft {
@@ -576,4 +590,53 @@ export interface MatrixCreate {
   absent_mode?: AbsentMode | null;
   min_participation_pct?: number | null;
   teacher_user_id?: string | null;
+}
+
+// ── PTM requests + background jobs (slice 5) ───────────────────────────────
+
+export type PtmRequestState = "REQUESTED" | "APPROVED" | "REJECTED" | "CANCELLED";
+
+export interface PtmRequestView {
+  id: string;
+  state: PtmRequestState;
+  batch_id: string;
+  batch_name: string;
+  student_ids: string[];
+  student_names: string[];
+  whole_batch: boolean;
+  period: { from: string; to: string };
+  reason: string | null;
+  requested_by: string;
+  requested_by_name: string;
+  requested_at: string;
+  decided_by_name: string | null;
+  decided_at: string | null;
+  decision_note: string | null;
+  report_ids: string[];
+  job_id: string | null;
+  mine: boolean;
+}
+
+export type PerfJobState = "QUEUED" | "RUNNING" | "DONE" | "FAILED" | "EXPIRED";
+
+export interface PerfJobView {
+  id: string;
+  kind: string;
+  state: PerfJobState;
+  phase: string | null;
+  total: number;
+  done: number;
+  percent: number;
+  batch_id: string | null;
+  batch_name: string | null;
+  students: number | null;
+  period: { from: string | null; to: string | null };
+  file_name: string | null;
+  downloadable: boolean;
+  error: string | null;
+  result: { count: number; report_ids: string[] } | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  expires_at: string | null;
 }

@@ -11,7 +11,9 @@ import type {
   MatrixDetail,
   MatrixGroupDraft,
   MatrixSummary,
+  PerfJobView,
   PickerTest,
+  PtmRequestView,
   PtmBatchSummary,
   PtmDetail,
   PtmEdits,
@@ -521,6 +523,100 @@ export async function downloadMatrixCertificate(branchId: string, id: string, gr
   const a = document.createElement("a");
   a.href = url;
   a.download = `MATRIX_${name.replace(/[^A-Za-z0-9._-]+/g, "_")}_certificate.pdf`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.URL.revokeObjectURL(url);
+}
+
+// ── PTM requests + background jobs ─────────────────────────────────────────
+
+export const workflowKeys = {
+  requests: (b: string) => [...ptmKeys.all, "requests", b] as const,
+  jobs: (b: string) => [...ptmKeys.all, "jobs", b] as const,
+  job: (b: string, id: string) => [...ptmKeys.all, "job", b, id] as const,
+};
+
+const running = (s?: string) => s === "QUEUED" || s === "RUNNING";
+
+export function usePtmRequests(branchId: string | undefined) {
+  return useQuery({
+    queryKey: workflowKeys.requests(branchId ?? ""),
+    queryFn: async () =>
+      (await apiClient.get<PtmRequestView[]>("/api/v1/performance/ptm/requests", { params: { branch_id: branchId } })).data,
+    enabled: !!branchId,
+  });
+}
+
+export function useCreatePtmRequest(branchId: string | undefined) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: { batch_id: string; student_ids?: string[]; reason?: string } & PtmPeriod) =>
+      (await apiClient.post<PtmRequestView>("/api/v1/performance/ptm/requests", body, { params: { branch_id: branchId } }))
+        .data,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ptmKeys.all }),
+  });
+}
+
+export function usePtmRequestAction(branchId: string | undefined) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ id, action, note }: { id: string; action: "approve" | "reject" | "cancel"; note?: string }) =>
+      (
+        await apiClient.post<PtmRequestView>(
+          `/api/v1/performance/ptm/requests/${id}/${action}`,
+          action === "cancel" ? null : { note: note ?? null },
+          { params: { branch_id: branchId } },
+        )
+      ).data,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ptmKeys.all }),
+  });
+}
+
+export function usePerfJobs(branchId: string | undefined) {
+  return useQuery({
+    queryKey: workflowKeys.jobs(branchId ?? ""),
+    queryFn: async () =>
+      (await apiClient.get<PerfJobView[]>("/api/v1/performance/ptm/jobs", { params: { branch_id: branchId } })).data,
+    enabled: !!branchId,
+    refetchInterval: (q) => ((q.state.data ?? []).some((j) => running(j.state)) ? 3000 : false),
+  });
+}
+
+export function usePerfJob(branchId: string | undefined, id: string | null) {
+  const qc = useQueryClient();
+  return useQuery({
+    queryKey: workflowKeys.job(branchId ?? "", id ?? ""),
+    queryFn: async () => {
+      const job = (
+        await apiClient.get<PerfJobView>(`/api/v1/performance/ptm/jobs/${id}`, { params: { branch_id: branchId } })
+      ).data;
+      if (job.state === "DONE") qc.invalidateQueries({ queryKey: ptmKeys.list(branchId ?? "", {}) });
+      return job;
+    },
+    enabled: !!branchId && !!id,
+    refetchInterval: (q) => (running(q.state.data?.state ?? "QUEUED") ? 2000 : false),
+  });
+}
+
+export function useCreatePtmJob(branchId: string | undefined) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: { batch_id: string; student_ids?: string[]; cover?: boolean } & PtmPeriod) =>
+      (await apiClient.post<PerfJobView>("/api/v1/performance/ptm/jobs", body, { params: { branch_id: branchId } })).data,
+    onSuccess: () => qc.invalidateQueries({ queryKey: workflowKeys.jobs(branchId ?? "") }),
+  });
+}
+
+export async function downloadPerfJob(branchId: string, job: Pick<PerfJobView, "id" | "file_name">) {
+  const res = await apiClient.get(`/api/v1/performance/ptm/jobs/${job.id}/download`, {
+    params: { branch_id: branchId },
+    responseType: "blob",
+  });
+  const url = window.URL.createObjectURL(res.data as Blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = job.file_name ?? "PTM.pdf";
   document.body.appendChild(a);
   a.click();
   a.remove();

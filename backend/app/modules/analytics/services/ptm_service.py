@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import copy
 import uuid
+from collections.abc import Awaitable, Callable
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -25,13 +26,18 @@ from statistics import mean
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config.settings import get_settings
+
 from app.modules.analytics.models.analytics_models import PtmReport
 from app.modules.analytics.repositories import performance_repository as repo
+from app.modules.analytics.services import compiled_rank_export as cexport
 from app.modules.analytics.services import compiled_rank_service as crs
 from app.modules.analytics.services import performance_data as pdata
 from app.modules.analytics.services import performance_engine as pe
 from app.modules.analytics.services import performance_policy_service as pol
+from app.modules.analytics.services import ptm_export
 from app.modules.audit.services import audit_service
+from app.modules.teacher_portal.services.workflow_common import notify
 
 STATES = ("GENERATED", "SHARED", "DISCUSSED")
 FLAG_ORDER = {"red": 0, "amber": 1, "grey": 2, "green": 3}
@@ -321,12 +327,29 @@ def _summary(row: PtmReport, names: dict, batch_names: dict) -> dict:
     }
 
 
+async def require_generate_allowed(session: AsyncSession, scope: pol.PerfScope, branch_id: uuid.UUID) -> None:
+    """With request approval switched on (PRD 5.3), teachers send a request
+    instead of generating directly. Admins are never blocked."""
+    if scope.is_admin:
+        return
+    if (await pol.resolve(session, branch_id)).ptm_request_approval:
+        raise HTTPException(status.HTTP_403_FORBIDDEN,
+                            "Your academy needs admin approval for PTM reports — send a request instead")
+
+
 async def generate(
     session: AsyncSession, scope: pol.PerfScope, branch_id: uuid.UUID, batch_id: uuid.UUID,
     student_ids: list[uuid.UUID] | None, start: date, end: date,
+    *, enforce_approval: bool = True, share_with: uuid.UUID | None = None,
+    progress: Callable[[int, int], Awaitable[None]] | None = None,
 ) -> list[dict]:
-    """Generate (and save) reports — one student, several, or the whole batch."""
+    """Generate (and save) reports — one student, several, or the whole batch.
+
+    ``share_with`` shares every new report with that teacher (approved request);
+    ``progress(done, total)`` is awaited every few reports (background jobs)."""
     scope.require_batch(batch_id)
+    if enforce_approval:
+        await require_generate_allowed(session, scope, branch_id)
     ctx = await _context(session, branch_id, batch_id, start, end)
     by_id = {m.id: m for m in ctx.members}
     if student_ids:
@@ -346,7 +369,9 @@ async def generate(
     now = datetime.now(timezone.utc)
     names = await repo.user_names(session, [scope.user_id])
     rows = []
-    for st in targets:
+    for i, st in enumerate(targets):
+        if progress is not None and i and i % 10 == 0:
+            await progress(i, len(targets))
         snap = _build(ctx, st)
         snap["generated_by"] = names.get(scope.user_id, "—")
         snap["data_as_of"] = now.isoformat()
@@ -356,9 +381,22 @@ async def generate(
             snapshot=snap, fingerprints=fps, engine_version=pe.ENGINE_VERSION, generated_at=now,
             created_by=scope.user_id, updated_by=scope.user_id,
         )
+        if share_with is not None:
+            row.shared_with, row.shared_at, row.state = share_with, now, "SHARED"
         session.add(row)
         rows.append(row)
     await session.flush()
+    if progress is not None:
+        await progress(len(targets), len(targets))
+    if share_with is not None:
+        await notify(
+            session, branch_id=branch_id, user_id=share_with,
+            record_type="ptm_report" if len(rows) == 1 else "ptm_reports",
+            record_id=rows[0].id if len(rows) == 1 else batch_id,
+            message=(f"PTM report of {rows[0].snapshot['student']['name']} ({ctx.batch_name}) is ready for you"
+                     if len(rows) == 1 else f"{len(rows)} PTM reports for {ctx.batch_name} are ready for you"),
+            actor_user_id=scope.user_id,
+        )
     await audit_service.log_action(
         session, user_id=scope.user_id, action="CREATE", table_name="ptm_reports",
         record_id=rows[0].id, new_values={"batch_id": str(batch_id), "students": len(rows),
@@ -507,6 +545,13 @@ async def share(
         session, user_id=scope.user_id, action="UPDATE", table_name="ptm_reports", record_id=row.id,
         new_values={"shared_with": str(user_id), "state": row.state}, branch_id=branch_id,
     )
+    snap = row.snapshot or {}
+    await notify(
+        session, branch_id=branch_id, user_id=user_id, record_type="ptm_report", record_id=row.id,
+        message=(f"PTM report of {snap.get('student', {}).get('name', 'a student')} "
+                 f"({snap.get('batch', {}).get('name', '')}) was shared with you"),
+        actor_user_id=scope.user_id,
+    )
     return await get(session, scope, branch_id, report_id)
 
 
@@ -562,3 +607,18 @@ async def rows_for_pdf(
                             f"Print at most {MAX_BATCH_GENERATE} reports at a time")
     rows = [await _row(session, scope, branch_id, rid) for rid in dict.fromkeys(report_ids)]
     return sorted(rows, key=lambda r: (r.snapshot or {}).get("student", {}).get("name", "").lower())
+
+
+async def pdf_bytes(rows: list[PtmReport], *, cover: bool) -> tuple[bytes, str]:
+    """Render reports to one PDF (cover page for 2+), plus a download filename."""
+    reports = [(parent_view(r.snapshot or {}, r, for_pdf=True), report_code(r.id), r.generated_at.isoformat())
+               for r in rows]
+    first = rows[0].snapshot or {}
+    cov = None
+    if cover and len(rows) > 1:
+        cov = {"batch": first.get("batch", {}).get("name"), "from": first.get("period", {}).get("from"),
+               "to": first.get("period", {}).get("to"), "mode_label": first.get("mode_label")}
+    data = await ptm_export.pdf(reports, brand=get_settings().ACADEMY_BRAND_NAME, cover=cov)
+    name = (cexport.safe_filename(first.get("student", {}).get("name", "PTM")) if len(rows) == 1
+            else cexport.safe_filename(f"PTM_{first.get('batch', {}).get('name', 'batch')}"))
+    return data, f"{name}_PTM.pdf"

@@ -91,6 +91,13 @@ celery_app.conf.update(
             "task": "fees.mark_overdue",
             "schedule": crontab(minute="0"),
         },
+        # Performance suite: fail stuck background jobs, delete expired PTM PDFs,
+        # MATRIX month-end reminders + auto-close (branch-local dates). Hourly;
+        # idempotent.
+        "performance-housekeeping": {
+            "task": "performance.housekeeping",
+            "schedule": crontab(minute="35"),
+        },
     },
     # Explicit import so the worker registers our tasks without autodiscover.
     # ``app.main`` is imported first so the worker loads the *full* SQLAlchemy
@@ -104,5 +111,6 @@ celery_app.conf.update(
         "app.modules.attendance.jobs.tasks",
         "app.modules.notifications.jobs.tasks",
         "app.modules.fees.jobs.tasks",
+        "app.modules.analytics.jobs.tasks",
     ),
 )

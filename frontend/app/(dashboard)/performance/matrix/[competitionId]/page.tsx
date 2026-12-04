@@ -3,7 +3,7 @@
 import { use, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Award, Flag, RotateCcw, Trash2, Unlock } from "lucide-react";
+import { ArrowLeft, Award, Flag, MonitorPlay, RotateCcw, Trash2, Unlock } from "lucide-react";
 import { useBranchId } from "@/store/user-store";
 import { apiErrorMessage } from "@/lib/api-error";
 import { PageHeader } from "@/components/layout/page-header";
@@ -16,31 +16,11 @@ import { PromptDialog } from "@/components/ui/prompt-dialog";
 import { TableSkeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/components/ui/toast";
 import { MatrixGroupBuilder } from "../../_components/matrix-group-builder";
+import { Confetti } from "../../_components/matrix-confetti";
 import { MatrixLeaderboardView } from "../../_components/matrix-leaderboard";
 import { fmtDate, marksText } from "../../_components/shared";
 import { downloadMatrixCertificate, useMatrix, useMatrixActions, useTestPicker } from "../../_hooks/use-performance";
 import type { AbsentMode, MatrixDetail } from "../../_schemas/performance";
-
-const CONFETTI = ["#ef4444", "#f59e0b", "#10b981", "#3b82f6", "#8b5cf6", "#ec4899"];
-
-function Confetti() {
-  return (
-    <div className="pointer-events-none absolute inset-0 overflow-hidden motion-reduce:hidden" aria-hidden>
-      <style>{`@keyframes mx-fall{0%{transform:translateY(-20px) rotate(0)}100%{transform:translateY(260px) rotate(540deg);opacity:0}}`}</style>
-      {Array.from({ length: 36 }).map((_, i) => (
-        <span
-          key={i}
-          className="absolute top-0 block h-2.5 w-1.5 rounded-sm"
-          style={{
-            left: `${(i * 37) % 100}%`,
-            background: CONFETTI[i % CONFETTI.length],
-            animation: `mx-fall ${2.2 + (i % 5) * 0.35}s ease-in ${(i % 9) * 0.25}s infinite`,
-          }}
-        />
-      ))}
-    </div>
-  );
-}
 
 function WinnerBanner({ d, branchId }: { d: MatrixDetail; branchId: string | undefined }) {
   const toast = useToast();
@@ -86,7 +66,7 @@ function WinnerBanner({ d, branchId }: { d: MatrixDetail; branchId: string | und
         ))}
         <div className="text-xs text-muted-foreground">
           Declared {fmtDate(d.closed_at)}
-          {d.closed_by_name ? ` by ${d.closed_by_name}` : ""} · {d.mode_label}
+          {d.auto_closed ? " automatically after the grace period" : d.closed_by_name ? ` by ${d.closed_by_name}` : ""} · {d.mode_label}
         </div>
       </CardContent>
     </Card>
@@ -307,9 +287,15 @@ export default function MatrixCompetitionPage({ params }: { params: Promise<{ co
               {d.absent_mode === "B" ? ` · participation ≥ ${d.min_participation_pct}%` : ""}
               {d.test_rule === "MANUAL" ? ` · ${d.test_ids.length} selected tests` : " · all tests of the month"}
               {d.teacher_name ? ` · ${d.teacher_name}` : ""}
+              {d.auto_close_on ? ` · closes automatically on ${fmtDate(d.auto_close_on)}` : ""}
             </span>
           </span>
           <div className="flex flex-wrap gap-1">
+            {d.state !== "DRAFT" && (
+              <Button size="sm" variant="secondary" render={<Link href={`/performance/matrix/${d.id}/display`} />}>
+                <MonitorPlay /> Classroom display
+              </Button>
+            )}
             {d.state === "ACTIVE" && (
               <Button size="sm" onClick={() => setConfirm("close")}>
                 <Flag /> Close &amp; declare winner

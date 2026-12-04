@@ -21,11 +21,13 @@ from app.modules.analytics.models.analytics_models import (
     MatrixCompetition,
     MatrixGroup,
     MatrixMember,
+    PerfJob,
     PerformancePolicy,
     PtmReport,
+    PtmRequest,
 )
 from app.modules.attendance.models.attendance_models import DailyAttendance
-from app.modules.auth.models.auth_models import User
+from app.modules.auth.models.auth_models import Role, User, UserBranchRole, UserRole
 from app.modules.batch.models.batch_models import Batch
 from app.modules.student.models.student_models import Student, StudentBatchMapping
 from app.modules.teacher.models.teacher_models import (
@@ -502,3 +504,75 @@ async def students_lite(session: AsyncSession, branch_id: uuid.UUID, ids: list[u
             left_on=s.cancelled_at,
         )
     return out
+
+
+# ── workflow: admins, PTM requests, jobs, MATRIX housekeeping ────────────────
+
+
+async def admin_user_ids(session: AsyncSession, branch_id: uuid.UUID, roles: frozenset[str]) -> list[uuid.UUID]:
+    """Active users holding an admin role, globally or for this branch — the
+    people notified about teacher PTM requests."""
+    glob = (
+        select(UserRole.user_id).join(Role, Role.id == UserRole.role_id)
+        .where(Role.name.in_(roles), UserRole.is_deleted == False)  # noqa: E712
+    )
+    local = (
+        select(UserBranchRole.user_id).join(Role, Role.id == UserBranchRole.role_id)
+        .where(Role.name.in_(roles), UserBranchRole.branch_id == branch_id,
+               UserBranchRole.is_deleted == False)  # noqa: E712
+    )
+    rows = (await session.execute(
+        select(User.id).where(
+            User.is_deleted == False, User.status == "active",  # noqa: E712
+            or_(User.id.in_(glob), User.id.in_(local)),
+        )
+    )).scalars().all()
+    return sorted(set(rows), key=str)
+
+
+async def ptm_requests(
+    session: AsyncSession, branch_id: uuid.UUID, *, requested_by: uuid.UUID | None = None,
+    state: str | None = None, limit: int = 200,
+) -> list[PtmRequest]:
+    q = select(PtmRequest).where(PtmRequest.branch_id == branch_id, PtmRequest.is_deleted == False)  # noqa: E712
+    if requested_by is not None:
+        q = q.where(PtmRequest.requested_by == requested_by)
+    if state is not None:
+        q = q.where(PtmRequest.state == state)
+    return list((await session.execute(q.order_by(PtmRequest.created_at.desc()).limit(limit))).scalars().all())
+
+
+async def ptm_request(session: AsyncSession, branch_id: uuid.UUID, request_id: uuid.UUID) -> PtmRequest | None:
+    return (await session.execute(
+        select(PtmRequest).where(PtmRequest.id == request_id, PtmRequest.branch_id == branch_id,
+                                 PtmRequest.is_deleted == False)  # noqa: E712
+    )).scalar_one_or_none()
+
+
+async def perf_job(session: AsyncSession, job_id: uuid.UUID, branch_id: uuid.UUID | None = None) -> PerfJob | None:
+    q = select(PerfJob).where(PerfJob.id == job_id, PerfJob.is_deleted == False)  # noqa: E712
+    if branch_id is not None:
+        q = q.where(PerfJob.branch_id == branch_id)
+    return (await session.execute(q)).scalar_one_or_none()
+
+
+async def perf_jobs(session: AsyncSession, branch_id: uuid.UUID, *, created_by: uuid.UUID | None = None,
+                    limit: int = 20) -> list[PerfJob]:
+    q = select(PerfJob).where(PerfJob.branch_id == branch_id, PerfJob.is_deleted == False)  # noqa: E712
+    if created_by is not None:
+        q = q.where(PerfJob.created_by == created_by)
+    return list((await session.execute(q.order_by(PerfJob.created_at.desc()).limit(limit))).scalars().all())
+
+
+async def perf_jobs_in_state(session: AsyncSession, states: tuple[str, ...]) -> list[PerfJob]:
+    return list((await session.execute(
+        select(PerfJob).where(PerfJob.state.in_(states), PerfJob.is_deleted == False)  # noqa: E712
+    )).scalars().all())
+
+
+async def active_competitions(session: AsyncSession) -> list[MatrixCompetition]:
+    """Every ACTIVE competition in every branch (auto-close / reminder sweep)."""
+    return list((await session.execute(
+        select(MatrixCompetition).where(MatrixCompetition.state == "ACTIVE",
+                                        MatrixCompetition.is_deleted == False)  # noqa: E712
+    )).scalars().all())

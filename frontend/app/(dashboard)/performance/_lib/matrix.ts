@@ -1,4 +1,4 @@
-import type { MatrixDetail, MatrixGroupDraft } from "../_schemas/performance";
+import type { MatrixDetail, MatrixGroupDraft, MatrixLeaderboard } from "../_schemas/performance";
 
 export const EMOJIS = ["🐯", "🚀", "⚡", "🧠", "🦄", "🐉", "🔥", "🌟", "🦅", "🐺", "🎯", "🧪"];
 export const COLORS = ["#ef4444", "#f59e0b", "#10b981", "#3b82f6", "#8b5cf6", "#ec4899", "#14b8a6", "#f97316"];
@@ -69,4 +69,14 @@ export function moveStudent(groups: MatrixGroupDraft[], studentId: string, group
 export function movementText(m: number | null): { arrow: string; label: string } {
   if (m === null || m === 0) return { arrow: "–", label: "No change" };
   return m > 0 ? { arrow: `▲${m}`, label: `Up ${m}` } : { arrow: `▼${-m}`, label: `Down ${-m}` };
+}
+
+/** Y-axis top for the progress chart: 100 for mode B (%), else the highest
+ *  running total rounded up to a friendly step. */
+export function progressYMax(lb: Pick<MatrixLeaderboard, "mode" | "rows">): number {
+  if (lb.mode === "B") return 100;
+  const top = Math.max(0, ...lb.rows.flatMap((r) => (r.progress ?? []).filter((v): v is number => v !== null)));
+  if (top <= 0) return 100;
+  const step = top > 1000 ? 500 : top > 200 ? 100 : 50;
+  return Math.ceil(top / step) * step;
 }

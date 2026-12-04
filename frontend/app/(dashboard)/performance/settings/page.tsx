@@ -179,6 +179,46 @@ function OverrideForm({
   );
 }
 
+function WorkflowForm({ policy, onSave, saving }: { policy: EffectivePolicy; onSave: (b: PolicyUpdate) => void; saving: boolean }) {
+  const [approval, setApproval] = useState(!!policy.ptm_request_approval);
+  const [days, setDays] = useState(String(policy.matrix_auto_close_days ?? 3));
+  const n = Number(days);
+  const error = days === "" || !Number.isInteger(n) || n < 0 || n > 31 ? "Auto-close must be a whole number of days, 0–31." : null;
+  return (
+    <form
+      className="flex flex-col gap-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!error) onSave({ ptm_request_approval: approval, matrix_auto_close_days: n });
+      }}
+    >
+      <h3 className="text-sm font-medium">Workflow</h3>
+      <label className="flex cursor-pointer items-start gap-2 text-sm">
+        <input type="checkbox" checked={approval} onChange={(e) => setApproval(e.target.checked)} className="mt-0.5" aria-label="Require approval for PTM reports" />
+        <span>
+          <span className="font-medium">Teachers request PTM reports; an admin approves</span>
+          <span className="block text-xs text-muted-foreground">
+            Off (default): teachers generate reports for their batches instantly. On: they send a request, admins are notified, and approved reports are shared with the teacher.
+          </span>
+        </span>
+      </label>
+      <label className="flex max-w-sm flex-col gap-1 text-sm">
+        Close MATRIX competitions automatically after month end (days)
+        <Input type="number" min={0} max={31} value={days} onChange={(e) => setDays(e.target.value)} className="h-8" aria-label="Auto-close days" />
+        <span className="text-xs text-muted-foreground">
+          Grace period for late test uploads. 0 = an admin or teacher closes it by hand. Teachers get a reminder when the month ends either way.
+        </span>
+      </label>
+      {error && <p className="text-sm text-destructive">{error}</p>}
+      <div>
+        <Button type="submit" variant="secondary" disabled={saving || !!error}>
+          {saving ? "Saving…" : "Save workflow"}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 export default function PerformanceSettingsPage() {
   const { branchId } = useBranchId();
   const toast = useToast();
@@ -224,6 +264,16 @@ export default function PerformanceSettingsPage() {
         <CardContent className="p-4">
           {/* key: remount with fresh values after a save */}
           <GlobalForm key={JSON.stringify(s.global)} policy={s.global} onSave={(b) => doSave(null, b)} saving={save.isPending} />
+        </CardContent>
+      </Card>
+      <Card>
+        <CardContent className="p-4">
+          <WorkflowForm
+            key={`${s.global.ptm_request_approval}-${s.global.matrix_auto_close_days}`}
+            policy={s.global}
+            onSave={(b) => doSave(null, b)}
+            saving={save.isPending}
+          />
         </CardContent>
       </Card>
 
