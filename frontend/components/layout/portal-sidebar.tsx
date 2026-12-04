@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { IntentLink } from "@/components/layout/intent-link";
 import { usePathname } from "next/navigation";
 import {
   BarChart3,
@@ -79,7 +79,7 @@ export function PortalSidebar({ onNavigate }: { onNavigate?: () => void }) {
           const active = isActive(pathname, item.href);
           const Icon = item.icon;
           return (
-            <Link
+            <IntentLink
               key={item.href}
               href={item.href}
               onClick={onNavigate}
@@ -97,7 +97,7 @@ export function PortalSidebar({ onNavigate }: { onNavigate?: () => void }) {
               )}
               <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
               <span className="truncate">{item.label}</span>
-            </Link>
+            </IntentLink>
           );
         })}
       </nav>
@@ -117,7 +117,7 @@ export function PortalSidebar({ onNavigate }: { onNavigate?: () => void }) {
           <NotificationBell />
         </div>
         <div className="flex gap-1.5">
-          <Link
+          <IntentLink
             href="/change-password"
             onClick={onNavigate}
             className="flex flex-1 items-center justify-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-[12.5px] font-medium text-foreground transition-colors hover:bg-muted"
@@ -125,7 +125,7 @@ export function PortalSidebar({ onNavigate }: { onNavigate?: () => void }) {
           >
             <KeyRound className="h-3.5 w-3.5" aria-hidden />
             Password
-          </Link>
+          </IntentLink>
           <button
             onClick={logout}
             className="flex flex-1 items-center justify-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-[12.5px] font-medium text-foreground transition-colors hover:bg-muted"
