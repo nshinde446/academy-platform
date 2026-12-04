@@ -314,3 +314,149 @@ export interface CompiledRequest {
   absent_mode?: AbsentMode | null;
   name?: string;
 }
+
+// ── PTM report (Module 3) ──────────────────────────────────────────────────
+
+export type FlagColor = "red" | "amber" | "green" | "grey";
+export type PtmState = "GENERATED" | "SHARED" | "DISCUSSED";
+export type PtmStatus = "Improving" | "Stable" | "Declining" | "Not enough data";
+
+export interface PtmPoint {
+  name: string;
+  date: string | null;
+  pct: number | null;
+  attended: boolean;
+  batch_avg_pct?: number | null;
+  week_class_attendance_pct?: number | null;
+}
+
+export interface PtmReportBody {
+  student: { id: string; name: string; roll: string | null; joined: string | null };
+  batch: { id: string; name: string };
+  period: { from: string; to: string };
+  mode: AbsentMode;
+  mode_label: string;
+  mode_note: string;
+  standing: {
+    rank: number | null;
+    status: "RANKED" | "UNRANKED";
+    remarks?: string | null;
+    of: number;
+    pct: number | null;
+    total: number | null;
+    max_applicable: number | null;
+    attended: number;
+    conducted: number;
+    batch_avg_pct: number | null;
+    top3: { rank: number; name?: string; pct: number | null }[];
+  } | null;
+  tests: {
+    test_id: string;
+    name: string;
+    date: string | null;
+    max_marks: number;
+    attended: boolean;
+    marks: number | null;
+    pct: number | null;
+    batch_avg_pct: number | null;
+    rank: number | null;
+    of: number;
+  }[];
+  compact: boolean;
+  subjects: { subject: string; points: PtmPoint[]; avg_pct: number | null; batch_avg_pct: number | null }[];
+  attendance: {
+    basis: "class" | "test";
+    pct: number | null;
+    tests_conducted: number;
+    tests_attended: number;
+    test_attendance_pct: number | null;
+    class: { present: number; absent: number; pct: number | null; weekly: { week: string; pct: number | null }[] } | null;
+    missed: { name: string; date: string | null }[];
+  };
+  attendance_vs_marks: { points: PtmPoint[]; sentence: string | null };
+  /** Teacher view: full insight. Parent view: only status + suggestion. */
+  insight: {
+    status: PtmStatus;
+    color?: FlagColor;
+    code?: string;
+    talking_point?: string;
+    why?: string;
+    change_pp?: number | null;
+    weakest_subject?: string | null;
+    suggestion?: string | null;
+  };
+  messages: string[];
+  excluded_tests?: { name: string; date: string | null; reason: string }[];
+  generated_by?: string;
+  data_as_of?: string;
+  notes?: string | null;
+}
+
+export interface PtmSummary {
+  id: string;
+  code: string;
+  student_id: string;
+  student_name: string;
+  batch_id: string;
+  batch_name: string;
+  period_from: string;
+  period_to: string;
+  state: PtmState;
+  flag_color: FlagColor | null;
+  mode: AbsentMode;
+  status_label: PtmStatus | null;
+  generated_at: string;
+  created_by: string | null;
+  created_by_name: string;
+  shared_with: string | null;
+  shared_with_name: string | null;
+  shared_at: string | null;
+  discussed_at: string | null;
+}
+
+export interface PtmEdits {
+  talking_point: string | null;
+  notes: string | null;
+  outcome: string | null;
+  include_notes_in_pdf: boolean;
+  include_talking_point_in_pdf: boolean;
+}
+
+export interface PtmDetail extends PtmSummary {
+  status: { outdated: boolean; changed_tests: string[]; new_tests: string[]; removed_tests: string[] };
+  report: PtmReportBody;
+  edits?: PtmEdits;
+  can_delete?: boolean;
+  can_share?: boolean;
+}
+
+export interface PtmBatchSummary {
+  batch: { id: string; name: string };
+  period: { from: string; to: string };
+  mode_label: string;
+  tests: number;
+  counts: Record<FlagColor, number>;
+  students: {
+    student_id: string;
+    name: string;
+    roll: string | null;
+    color: FlagColor;
+    status: PtmStatus;
+    code: string;
+    why: string;
+    average_pct: number | null;
+    rank: number | null;
+    attendance_pct: number | null;
+    attendance_basis: "class" | "test";
+    tests_attended: number;
+    tests_conducted: number;
+    latest_report: { id: string; state: PtmState; generated_at: string; period_from: string; period_to: string } | null;
+  }[];
+  warnings: DataWarning[];
+}
+
+export interface PtmPeriod {
+  preset?: "1m" | "2m";
+  date_from?: string;
+  date_to?: string;
+}

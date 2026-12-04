@@ -1,7 +1,7 @@
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
-from sqlalchemy import JSON, DateTime, Float, ForeignKey, Integer, String, Text, Uuid
+from sqlalchemy import JSON, Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database.base import BaseModel
@@ -128,3 +128,43 @@ class CompiledRankList(BaseModel):
     fingerprints: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     engine_version: Mapped[str] = mapped_column(String(10), nullable=False, default="1")
     generated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class PtmReport(BaseModel):
+    """A generated PTM report for one student (PRD §5). ``snapshot`` freezes the
+    report as generated (marks, standing, attendance, insight) with the engine
+    version and per-test fingerprints, so "Outdated — regenerate" is computed.
+    Teacher-editable parts (talking point, private notes, outcome, PDF toggles)
+    live in their own columns and survive regeneration.
+
+    Workflow ``state``: GENERATED → SHARED (admin shared it with a teacher) →
+    DISCUSSED (meeting held, outcome recorded)."""
+
+    __tablename__ = "ptm_reports"
+
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("branch.id"), nullable=False, index=True
+    )
+    batch_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("batches.id"), nullable=False, index=True
+    )
+    student_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("students.id"), nullable=False, index=True
+    )
+    period_from: Mapped[date] = mapped_column(Date, nullable=False)
+    period_to: Mapped[date] = mapped_column(Date, nullable=False)
+    state: Mapped[str] = mapped_column(String(20), nullable=False, default="GENERATED")
+    absent_mode: Mapped[str] = mapped_column(String(1), nullable=False)
+    flag_color: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    snapshot: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    fingerprints: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    engine_version: Mapped[str] = mapped_column(String(10), nullable=False, default="1")
+    generated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    talking_point: Mapped[str | None] = mapped_column(Text, nullable=True)  # teacher edit
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)          # private
+    outcome: Mapped[str | None] = mapped_column(Text, nullable=True)
+    include_notes_in_pdf: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    include_talking_point_in_pdf: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    shared_with: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id"), nullable=True, index=True)
+    shared_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    discussed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

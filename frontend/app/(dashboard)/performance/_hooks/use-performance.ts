@@ -8,6 +8,11 @@ import type {
   CompiledSummary,
   EffectivePolicy,
   PickerTest,
+  PtmBatchSummary,
+  PtmDetail,
+  PtmEdits,
+  PtmPeriod,
+  PtmSummary,
   RankChange,
   BatchAnalysis,
   PerfBatch,
@@ -287,4 +292,114 @@ export function useBatchPolicy(branchId: string | undefined, batchId: string) {
       ).data,
     enabled: !!branchId && !!batchId,
   });
+}
+
+// ── PTM reports ────────────────────────────────────────────────────────────
+
+export const ptmKeys = {
+  all: [...perfKeys.all, "ptm"] as const,
+  list: (b: string, f: Record<string, unknown>) => [...ptmKeys.all, "list", b, f] as const,
+  one: (b: string, id: string, view: string) => [...ptmKeys.all, "one", b, id, view] as const,
+  summary: (b: string, batch: string, p: PtmPeriod) => [...ptmKeys.all, "summary", b, batch, p] as const,
+};
+
+export function usePtmSummary(branchId: string | undefined, batchId: string, p: PtmPeriod) {
+  return useQuery({
+    queryKey: ptmKeys.summary(branchId ?? "", batchId, p),
+    queryFn: async () =>
+      (
+        await apiClient.get<PtmBatchSummary>(`/api/v1/performance/ptm/batches/${batchId}/summary`, {
+          params: { branch_id: branchId, ...p },
+        })
+      ).data,
+    enabled: !!branchId && !!batchId,
+  });
+}
+
+export function usePtmList(branchId: string | undefined, f: { batch_id?: string; inbox?: boolean } = {}) {
+  return useQuery({
+    queryKey: ptmKeys.list(branchId ?? "", f),
+    queryFn: async () =>
+      (await apiClient.get<PtmSummary[]>("/api/v1/performance/ptm", { params: { branch_id: branchId, ...f } })).data,
+    enabled: !!branchId,
+  });
+}
+
+export function usePtmReport(branchId: string | undefined, id: string, view: "teacher" | "parent" = "teacher", enabled = true) {
+  return useQuery({
+    queryKey: ptmKeys.one(branchId ?? "", id, view),
+    queryFn: async () =>
+      (await apiClient.get<PtmDetail>(`/api/v1/performance/ptm/${id}`, { params: { branch_id: branchId, view } })).data,
+    enabled: !!branchId && !!id && enabled,
+  });
+}
+
+export function useGeneratePtm(branchId: string | undefined) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: { batch_id: string; student_ids?: string[] } & PtmPeriod) =>
+      (await apiClient.post<PtmSummary[]>("/api/v1/performance/ptm", body, { params: { branch_id: branchId } })).data,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ptmKeys.all }),
+  });
+}
+
+export function usePtmActions(branchId: string | undefined, id: string) {
+  const qc = useQueryClient();
+  const done = () => qc.invalidateQueries({ queryKey: ptmKeys.all });
+  const params = { params: { branch_id: branchId } };
+  return {
+    update: useMutation({
+      mutationFn: async (body: Partial<PtmEdits> & { discussed?: boolean }) =>
+        (await apiClient.patch<PtmDetail>(`/api/v1/performance/ptm/${id}`, body, params)).data,
+      onSuccess: done,
+    }),
+    regenerate: useMutation({
+      mutationFn: async () => (await apiClient.post<PtmDetail>(`/api/v1/performance/ptm/${id}/regenerate`, null, params)).data,
+      onSuccess: done,
+    }),
+    share: useMutation({
+      mutationFn: async (userId: string) =>
+        (await apiClient.post<PtmDetail>(`/api/v1/performance/ptm/${id}/share`, { user_id: userId }, params)).data,
+      onSuccess: done,
+    }),
+    remove: useMutation({
+      mutationFn: async () => {
+        await apiClient.delete(`/api/v1/performance/ptm/${id}`, params);
+      },
+      onSuccess: done,
+    }),
+  };
+}
+
+export function usePtmShareTargets(branchId: string | undefined, id: string, enabled: boolean) {
+  return useQuery({
+    queryKey: [...ptmKeys.all, "targets", branchId ?? "", id],
+    queryFn: async () =>
+      (
+        await apiClient.get<{ user_id: string; name: string }[]>(`/api/v1/performance/ptm/${id}/share-targets`, {
+          params: { branch_id: branchId },
+        })
+      ).data,
+    enabled: !!branchId && !!id && enabled,
+  });
+}
+
+/** One report's PDF, or several (one student per page, optional cover). */
+export async function downloadPtmPdf(branchId: string, ids: string[], name: string, cover = false) {
+  const res =
+    ids.length === 1
+      ? await apiClient.get(`/api/v1/performance/ptm/${ids[0]}/pdf`, { params: { branch_id: branchId }, responseType: "blob" })
+      : await apiClient.post(
+          "/api/v1/performance/ptm/pdf",
+          { report_ids: ids, cover },
+          { params: { branch_id: branchId }, responseType: "blob" },
+        );
+  const url = window.URL.createObjectURL(res.data as Blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${name.replace(/[^A-Za-z0-9._-]+/g, "_") || "PTM"}_PTM.pdf`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.URL.revokeObjectURL(url);
 }

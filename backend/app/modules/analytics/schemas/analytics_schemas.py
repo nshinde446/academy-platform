@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
 from pydantic import BaseModel
 
@@ -72,3 +72,29 @@ class CompiledRankRequest(BaseModel):
 
 class CompiledRenameRequest(BaseModel):
     name: str
+
+
+class PtmGenerateRequest(BaseModel):
+    batch_id: uuid.UUID
+    student_ids: list[uuid.UUID] | None = None  # None/empty = the whole batch
+    preset: str | None = None                   # "1m" | "2m"
+    date_from: date | None = None
+    date_to: date | None = None
+
+
+class PtmUpdateRequest(BaseModel):
+    talking_point: str | None = None
+    notes: str | None = None
+    outcome: str | None = None
+    include_notes_in_pdf: bool | None = None
+    include_talking_point_in_pdf: bool | None = None
+    discussed: bool | None = None
+
+
+class PtmShareRequest(BaseModel):
+    user_id: uuid.UUID
+
+
+class PtmPdfRequest(BaseModel):
+    report_ids: list[uuid.UUID]
+    cover: bool = False
