@@ -16,6 +16,7 @@ let currentPathname = "/home";
 
 vi.mock("next/navigation", () => ({
   usePathname: () => currentPathname,
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
 }));
 
 vi.mock("next/link", () => ({

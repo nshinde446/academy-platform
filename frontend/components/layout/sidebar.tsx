@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
+import { IntentLink } from "@/components/layout/intent-link";
 import { usePathname } from "next/navigation";
 import { KeyRound, LogIn, LogOut } from "lucide-react";
 import { useUserStore } from "@/store/user-store";
@@ -61,7 +61,7 @@ const SECTIONS: NavSection[] = [
 
 function NavLink({ item, active }: { item: NavItem; active: boolean }) {
   return (
-    <Link
+    <IntentLink
       href={item.href}
       className={`relative flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-[13px] transition-colors ${
         active
@@ -86,7 +86,7 @@ function NavLink({ item, active }: { item: NavItem; active: boolean }) {
           {item.badge}
         </span>
       )}
-    </Link>
+    </IntentLink>
   );
 }
 
@@ -278,13 +278,13 @@ export function Sidebar() {
             </button>
           </div>
         ) : (
-          <Link
+          <IntentLink
             href="/login"
             className="flex items-center justify-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-[12.5px] font-medium text-foreground transition-colors hover:bg-muted"
           >
             <LogIn className="h-3.5 w-3.5" aria-hidden />
             Sign in
-          </Link>
+          </IntentLink>
         )}
       </div>
       <ChangePasswordDialog open={changePwOpen} onOpenChange={setChangePwOpen} />
