@@ -460,3 +460,120 @@ export interface PtmPeriod {
   date_from?: string;
   date_to?: string;
 }
+
+// ── MATRIX competition (Module 4) ──────────────────────────────────────────
+
+export type MatrixState = "DRAFT" | "ACTIVE" | "CLOSED";
+
+export interface MatrixPerson {
+  student_id: string;
+  name: string;
+  roll: string | null;
+  counts_from: string | null;
+  left_on: string | null;
+}
+
+export interface MatrixGroupView {
+  id: string;
+  name: string;
+  emoji: string | null;
+  color: string | null;
+  members: MatrixPerson[];
+}
+
+export interface MatrixRow {
+  group_id: string;
+  name: string;
+  emoji: string | null;
+  color: string | null;
+  rank: number | null;
+  previous_rank: number | null;
+  movement: number | null;
+  score: number;
+  pct_of_max: number | null;
+  total_marks: number;
+  max_possible: number;
+  attended_slots: number;
+  total_slots: number;
+  participation_pct: number | null;
+  eligible: boolean;
+  reason: string | null;
+  members: (MatrixPerson & { attended: number; conducted: number; total: number | null; pct: number | null; cells: CompiledCell[] })[];
+  per_test: (number | null)[];
+}
+
+export interface MatrixLeaderboard {
+  mode: AbsentMode;
+  mode_label: string;
+  formula: string;
+  participation_min: number | null;
+  tests: { test_id: string; name: string; date: string | null; max_marks: number }[];
+  excluded_tests: { name: string; date: string | null; reason: string }[];
+  rows: MatrixRow[];
+  winners: string[];
+}
+
+export interface MatrixWinner {
+  group_id: string;
+  name: string;
+  emoji: string | null;
+  color: string | null;
+  score: number;
+  pct_of_max: number | null;
+  members: { name: string; roll: string | null }[];
+}
+
+export interface MatrixSummary {
+  id: string;
+  name: string;
+  batch_id: string;
+  batch_name: string;
+  month: string;
+  state: MatrixState;
+  group_size: number;
+  allow_plus_one: boolean;
+  absent_mode: AbsentMode;
+  mode_label: string;
+  mode_source: string;
+  min_participation_pct: number;
+  test_rule: "MONTH" | "MANUAL";
+  test_ids: string[];
+  start_date: string;
+  end_date: string;
+  teacher_user_id: string | null;
+  teacher_name: string | null;
+  locked_at: string | null;
+  closed_at: string | null;
+  winners: MatrixWinner[];
+}
+
+export interface MatrixDetail extends MatrixSummary {
+  groups: MatrixGroupView[];
+  unassigned: MatrixPerson[];
+  issues: string[];
+  name_pool: string[];
+  plan: number[] | null;
+  closed_by_name: string | null;
+  can_admin: boolean;
+  can_edit_groups: boolean;
+  leaderboard: MatrixLeaderboard;
+}
+
+export interface MatrixGroupDraft {
+  id?: string;
+  key: string;
+  name: string;
+  emoji: string | null;
+  color: string | null;
+  student_ids: string[];
+}
+
+export interface MatrixCreate {
+  batch_id: string;
+  month: string;
+  group_size: number;
+  allow_plus_one: boolean;
+  absent_mode?: AbsentMode | null;
+  min_participation_pct?: number | null;
+  teacher_user_id?: string | null;
+}

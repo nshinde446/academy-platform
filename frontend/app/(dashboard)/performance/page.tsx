@@ -2,7 +2,7 @@
 
 import { Suspense, useMemo, useState } from "react";
 import Link from "next/link";
-import { Building2, ListOrdered, MessagesSquare, Search, Settings2, UserRound, Users } from "lucide-react";
+import { Building2, ListOrdered, MessagesSquare, Search, Settings2, Trophy, UserRound, Users } from "lucide-react";
 import { useBranchId } from "@/store/user-store";
 import { useDebounce } from "@/hooks/use-debounce";
 import { PageHeader } from "@/components/layout/page-header";
@@ -51,6 +51,9 @@ function PerformanceHome() {
             </Button>
             <Button variant="secondary" size="sm" render={<Link href="/performance/ptm" />}>
               <MessagesSquare /> PTM reports
+            </Button>
+            <Button variant="secondary" size="sm" render={<Link href="/performance/matrix" />}>
+              <Trophy /> MATRIX
             </Button>
             {isAdmin && (
               <Button variant="secondary" size="sm" render={<Link href="/performance/settings" />}>
