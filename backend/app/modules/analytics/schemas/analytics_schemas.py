@@ -98,3 +98,52 @@ class PtmShareRequest(BaseModel):
 class PtmPdfRequest(BaseModel):
     report_ids: list[uuid.UUID]
     cover: bool = False
+
+
+class MatrixCreateRequest(BaseModel):
+    batch_id: uuid.UUID
+    month: date
+    name: str | None = None
+    group_size: int = 5
+    allow_plus_one: bool = False
+    absent_mode: str | None = None        # None = batch/global default
+    min_participation_pct: float | None = None
+    test_rule: str = "MONTH"              # MONTH | MANUAL
+    test_ids: list[uuid.UUID] = []
+    start_date: date | None = None
+    end_date: date | None = None
+    teacher_user_id: uuid.UUID | None = None
+
+
+class MatrixSettingsRequest(BaseModel):
+    name: str | None = None
+    group_size: int | None = None
+    allow_plus_one: bool | None = None
+    absent_mode: str | None = None
+    min_participation_pct: float | None = None
+    test_rule: str | None = None
+    test_ids: list[uuid.UUID] | None = None
+    start_date: date | None = None
+    end_date: date | None = None
+    teacher_user_id: uuid.UUID | None = None
+
+
+class MatrixGroupIn(BaseModel):
+    id: uuid.UUID | None = None
+    name: str
+    emoji: str | None = None
+    color: str | None = None
+    student_ids: list[uuid.UUID] = []
+
+
+class MatrixGroupsRequest(BaseModel):
+    groups: list[MatrixGroupIn]
+
+
+class MatrixLateJoinerRequest(BaseModel):
+    group_id: uuid.UUID
+    student_id: uuid.UUID
+
+
+class MatrixReopenRequest(BaseModel):
+    reason: str

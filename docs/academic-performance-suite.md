@@ -156,3 +156,14 @@ Each slice ships as its own PR, deploys, and is verified on prod before the next
   approval" setting (PRD default is off for assigned batches) and a background
   job for very large batch PDFs. Batch generate/print is capped at 250 per
   call and rendered synchronously (move to a Celery job if prod timings say so).
+
+## Slice 4 notes — MATRIX competition (as built)
+
+- **One competition per batch per month** (`matrix_competitions`, mig 0080). States DRAFT → ACTIVE (Lock & Start) → CLOSED (winner frozen into `result`). Admin can unlock only while no test has counted, and reopen a closed one only with a reason (audit-logged).
+- **Mode is fixed at lock.** Default comes from the batch policy (Competition > Batch > Global); `mode_source` records which. Mode B adds a participation minimum (default 60% of member-test slots) — below it a group shows but can't win.
+- **Size rules (PRD §6.6)** live in `matrix_service.layout_issues` and are mirrored client-side in `_lib/matrix.ts` for live feedback; the server is authoritative at lock. At most one smaller group (≥3 for size 5, ≥6 for size 10) *or* one +1 group when the admin allows it.
+- **Membership windows.** `counts_from` (late joiner, = join day) and `left_on` (cancelled admission) bound which tests count per member; nothing is deleted, so history stays explainable.
+- **Balanced suggestion** = snake draft by each student's prior-90-day average; it is a proposal the teacher edits, never auto-applied.
+- **Tests counted**: every non-void test of the month by default, or an admin's manual list (covers a test uploaded after month end). Void tests (nobody attended) are listed as left out.
+- **Ties**: score → % of max → member attendance → latest test; still tied = joint winners (each gets a certificate).
+- Deferred: student-facing view, scheduled auto-close at month end, WhatsApp winner announcement.

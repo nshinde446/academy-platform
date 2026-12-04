@@ -16,7 +16,14 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.academic.models.academic_models import Subject
-from app.modules.analytics.models.analytics_models import CompiledRankList, PerformancePolicy, PtmReport
+from app.modules.analytics.models.analytics_models import (
+    CompiledRankList,
+    MatrixCompetition,
+    MatrixGroup,
+    MatrixMember,
+    PerformancePolicy,
+    PtmReport,
+)
 from app.modules.attendance.models.attendance_models import DailyAttendance
 from app.modules.auth.models.auth_models import User
 from app.modules.batch.models.batch_models import Batch
@@ -415,3 +422,83 @@ async def batch_teacher_users(session: AsyncSession, batch_id: uuid.UUID) -> lis
         .distinct()
     )).all()
     return sorted(((uid, f"{fn or ''} {ln or ''}".strip() or "—") for uid, fn, ln in rows), key=lambda x: x[1])
+
+
+# ── MATRIX competitions ─────────────────────────────────────────────────────
+
+
+async def matrix_competitions(
+    session: AsyncSession, branch_id: uuid.UUID, batch_ids: list[uuid.UUID] | None,
+    *, batch_id: uuid.UUID | None = None,
+) -> list[MatrixCompetition]:
+    q = select(MatrixCompetition).where(
+        MatrixCompetition.branch_id == branch_id, MatrixCompetition.is_deleted == False  # noqa: E712
+    )
+    if batch_ids is not None:
+        if not batch_ids:
+            return []
+        q = q.where(MatrixCompetition.batch_id.in_(batch_ids))
+    if batch_id is not None:
+        q = q.where(MatrixCompetition.batch_id == batch_id)
+    return list((await session.execute(
+        q.order_by(MatrixCompetition.month.desc(), MatrixCompetition.created_at.desc())
+    )).scalars().all())
+
+
+async def matrix_competition(session: AsyncSession, branch_id: uuid.UUID, comp_id: uuid.UUID) -> MatrixCompetition | None:
+    return (await session.execute(
+        select(MatrixCompetition).where(
+            MatrixCompetition.id == comp_id, MatrixCompetition.branch_id == branch_id,
+            MatrixCompetition.is_deleted == False,  # noqa: E712
+        )
+    )).scalar_one_or_none()
+
+
+async def matrix_competition_for_month(
+    session: AsyncSession, branch_id: uuid.UUID, batch_id: uuid.UUID, month: date,
+) -> MatrixCompetition | None:
+    return (await session.execute(
+        select(MatrixCompetition).where(
+            MatrixCompetition.branch_id == branch_id, MatrixCompetition.batch_id == batch_id,
+            MatrixCompetition.month == month, MatrixCompetition.is_deleted == False,  # noqa: E712
+        )
+    )).scalars().first()
+
+
+async def matrix_groups(session: AsyncSession, comp_id: uuid.UUID) -> list[MatrixGroup]:
+    return list((await session.execute(
+        select(MatrixGroup).where(MatrixGroup.competition_id == comp_id, MatrixGroup.is_deleted == False)  # noqa: E712
+        .order_by(MatrixGroup.position, MatrixGroup.created_at)
+    )).scalars().all())
+
+
+async def matrix_members(session: AsyncSession, comp_id: uuid.UUID, *, include_deleted: bool = False) -> list[MatrixMember]:
+    q = select(MatrixMember).where(MatrixMember.competition_id == comp_id)
+    if not include_deleted:
+        q = q.where(MatrixMember.is_deleted == False)  # noqa: E712
+    return list((await session.execute(q)).scalars().all())
+
+
+@dataclass
+class StudentLite:
+    id: uuid.UUID
+    name: str
+    roll: str | None
+    enrollment_date: date | None
+    left_on: date | None
+
+
+async def students_lite(session: AsyncSession, branch_id: uuid.UUID, ids: list[uuid.UUID]) -> dict[uuid.UUID, StudentLite]:
+    """Students by id INCLUDING cancelled ones (a leaver stays in their group)."""
+    if not ids:
+        return {}
+    out = {}
+    for s in (await session.execute(
+        select(Student).where(Student.id.in_(list(set(ids))), Student.branch_id == branch_id)
+    )).scalars().all():
+        out[s.id] = StudentLite(
+            id=s.id, name=f"{s.first_name or ''} {s.last_name or ''}".strip() or "—",
+            roll=s.enrollment_number, enrollment_date=s.enrollment_date,
+            left_on=s.cancelled_at,
+        )
+    return out

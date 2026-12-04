@@ -7,7 +7,7 @@ see assigned batches only) and delegates to the services.
 import uuid
 from datetime import date
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,6 +17,11 @@ from app.core.database.session import get_db
 from app.modules.analytics.schemas.analytics_schemas import (
     CompiledRankRequest,
     CompiledRenameRequest,
+    MatrixCreateRequest,
+    MatrixGroupsRequest,
+    MatrixLateJoinerRequest,
+    MatrixReopenRequest,
+    MatrixSettingsRequest,
     PerformancePolicyUpdate,
     PtmGenerateRequest,
     PtmPdfRequest,
@@ -25,6 +30,8 @@ from app.modules.analytics.schemas.analytics_schemas import (
 )
 from app.modules.analytics.services import compiled_rank_export as cexport
 from app.modules.analytics.services import compiled_rank_service as crs
+from app.modules.analytics.services import matrix_export
+from app.modules.analytics.services import matrix_service as mx
 from app.modules.analytics.services import ptm_export
 from app.modules.analytics.services import ptm_service as ptm
 from app.modules.analytics.services import performance_policy_service as pol
@@ -430,3 +437,162 @@ async def ptm_pdf(
     session: AsyncSession = Depends(get_db),
 ):
     return await _ptm_pdf(session, scope, branch_id, [report_id], False)
+
+
+# ── MATRIX competition (Module 4) ───────────────────────────────────────────
+
+
+@router.get("/matrix")
+async def matrix_list(
+    branch_id: uuid.UUID = Query(...),
+    batch_id: uuid.UUID | None = Query(None),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await mx.list_competitions(session, scope, branch_id, batch_id)
+
+
+@router.post("/matrix")
+async def matrix_create(
+    body: MatrixCreateRequest,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await mx.create(session, scope, branch_id, body.model_dump())
+
+
+@router.get("/matrix/teachers/{batch_id}")
+async def matrix_teachers(
+    batch_id: uuid.UUID,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await mx.share_targets(session, scope, branch_id, batch_id)
+
+
+@router.get("/matrix/{comp_id}")
+async def matrix_get(
+    comp_id: uuid.UUID,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await mx.get(session, scope, branch_id, comp_id)
+
+
+@router.patch("/matrix/{comp_id}")
+async def matrix_settings(
+    comp_id: uuid.UUID,
+    body: MatrixSettingsRequest,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await mx.update_settings(session, scope, branch_id, comp_id, body.model_dump(exclude_unset=True))
+
+
+@router.delete("/matrix/{comp_id}", status_code=204)
+async def matrix_delete(
+    comp_id: uuid.UUID,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    await mx.delete(session, scope, branch_id, comp_id)
+    return Response(status_code=204)
+
+
+@router.put("/matrix/{comp_id}/groups")
+async def matrix_save_groups(
+    comp_id: uuid.UUID,
+    body: MatrixGroupsRequest,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await mx.save_groups(session, scope, branch_id, comp_id, [g.model_dump() for g in body.groups])
+
+
+@router.get("/matrix/{comp_id}/suggest")
+async def matrix_suggest(
+    comp_id: uuid.UUID,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await mx.suggest_groups(session, scope, branch_id, comp_id)
+
+
+@router.post("/matrix/{comp_id}/lock")
+async def matrix_lock(
+    comp_id: uuid.UUID,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await mx.lock(session, scope, branch_id, comp_id)
+
+
+@router.post("/matrix/{comp_id}/unlock")
+async def matrix_unlock(
+    comp_id: uuid.UUID,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await mx.unlock(session, scope, branch_id, comp_id)
+
+
+@router.post("/matrix/{comp_id}/late-joiner")
+async def matrix_late_joiner(
+    comp_id: uuid.UUID,
+    body: MatrixLateJoinerRequest,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await mx.add_late_joiner(session, scope, branch_id, comp_id, body.group_id, body.student_id)
+
+
+@router.post("/matrix/{comp_id}/close")
+async def matrix_close(
+    comp_id: uuid.UUID,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await mx.close(session, scope, branch_id, comp_id)
+
+
+@router.post("/matrix/{comp_id}/reopen")
+async def matrix_reopen(
+    comp_id: uuid.UUID,
+    body: MatrixReopenRequest,
+    branch_id: uuid.UUID = Query(...),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    return await mx.reopen(session, scope, branch_id, comp_id, body.reason)
+
+
+@router.get("/matrix/{comp_id}/certificate")
+async def matrix_certificate(
+    comp_id: uuid.UUID,
+    branch_id: uuid.UUID = Query(...),
+    group_id: uuid.UUID | None = Query(None),
+    scope: pol.PerfScope = Depends(_scope),
+    session: AsyncSession = Depends(get_db),
+):
+    comp = await mx.get(session, scope, branch_id, comp_id)
+    winners = comp["winners"]
+    if comp["state"] != "CLOSED" or not winners:
+        raise HTTPException(status.HTTP_409_CONFLICT, "A certificate is available once a winner is declared")
+    w = next((x for x in winners if group_id is None or x["group_id"] == str(group_id)), None)
+    if w is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That group did not win")
+    data = await matrix_export.certificate_pdf(comp, w, brand=get_settings().ACADEMY_BRAND_NAME)
+    name = cexport.safe_filename(f"MATRIX_{w['name']}")
+    return Response(data, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{name}_certificate.pdf"'})

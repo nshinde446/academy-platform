@@ -7,6 +7,10 @@ import type {
   CompiledSaved,
   CompiledSummary,
   EffectivePolicy,
+  MatrixCreate,
+  MatrixDetail,
+  MatrixGroupDraft,
+  MatrixSummary,
   PickerTest,
   PtmBatchSummary,
   PtmDetail,
@@ -398,6 +402,125 @@ export async function downloadPtmPdf(branchId: string, ids: string[], name: stri
   const a = document.createElement("a");
   a.href = url;
   a.download = `${name.replace(/[^A-Za-z0-9._-]+/g, "_") || "PTM"}_PTM.pdf`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.URL.revokeObjectURL(url);
+}
+
+// ── MATRIX competition ─────────────────────────────────────────────────────
+
+export const matrixKeys = {
+  all: [...perfKeys.all, "matrix"] as const,
+  list: (b: string) => [...matrixKeys.all, "list", b] as const,
+  one: (b: string, id: string) => [...matrixKeys.all, "one", b, id] as const,
+};
+
+export function useMatrixList(branchId: string | undefined) {
+  return useQuery({
+    queryKey: matrixKeys.list(branchId ?? ""),
+    queryFn: async () =>
+      (await apiClient.get<MatrixSummary[]>("/api/v1/performance/matrix", { params: { branch_id: branchId } })).data,
+    enabled: !!branchId,
+  });
+}
+
+export function useMatrix(branchId: string | undefined, id: string) {
+  return useQuery({
+    queryKey: matrixKeys.one(branchId ?? "", id),
+    queryFn: async () =>
+      (await apiClient.get<MatrixDetail>(`/api/v1/performance/matrix/${id}`, { params: { branch_id: branchId } })).data,
+    enabled: !!branchId && !!id,
+    refetchInterval: (q) => (q.state.data?.state === "ACTIVE" ? 60_000 : false), // live leaderboard
+  });
+}
+
+export function useMatrixTeachers(branchId: string | undefined, batchId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: [...matrixKeys.all, "teachers", branchId ?? "", batchId],
+    queryFn: async () =>
+      (
+        await apiClient.get<{ user_id: string; name: string }[]>(`/api/v1/performance/matrix/teachers/${batchId}`, {
+          params: { branch_id: branchId },
+        })
+      ).data,
+    enabled: !!branchId && !!batchId && enabled,
+  });
+}
+
+export function useCreateMatrix(branchId: string | undefined) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: MatrixCreate) =>
+      (await apiClient.post<MatrixDetail>("/api/v1/performance/matrix", body, { params: { branch_id: branchId } })).data,
+    onSuccess: () => qc.invalidateQueries({ queryKey: matrixKeys.all }),
+  });
+}
+
+export function useMatrixActions(branchId: string | undefined, id: string) {
+  const qc = useQueryClient();
+  const params = { params: { branch_id: branchId } };
+  const set = (d: MatrixDetail) => {
+    qc.setQueryData(matrixKeys.one(branchId ?? "", id), d);
+    qc.invalidateQueries({ queryKey: matrixKeys.list(branchId ?? "") });
+  };
+  const post = (path: string, body: unknown = null) => async () =>
+    (await apiClient.post<MatrixDetail>(`/api/v1/performance/matrix/${id}/${path}`, body, params)).data;
+  return {
+    saveGroups: useMutation({
+      mutationFn: async (groups: MatrixGroupDraft[]) =>
+        (
+          await apiClient.put<MatrixDetail>(
+            `/api/v1/performance/matrix/${id}/groups`,
+            { groups: groups.map((g) => ({ id: g.id, name: g.name, emoji: g.emoji, color: g.color, student_ids: g.student_ids })) },
+            params,
+          )
+        ).data,
+      onSuccess: set,
+    }),
+    settings: useMutation({
+      mutationFn: async (body: Partial<MatrixCreate> & { name?: string }) =>
+        (await apiClient.patch<MatrixDetail>(`/api/v1/performance/matrix/${id}`, body, params)).data,
+      onSuccess: set,
+    }),
+    lock: useMutation({ mutationFn: post("lock"), onSuccess: set }),
+    unlock: useMutation({ mutationFn: post("unlock"), onSuccess: set }),
+    close: useMutation({ mutationFn: post("close"), onSuccess: set }),
+    reopen: useMutation({
+      mutationFn: async (reason: string) => post("reopen", { reason })(),
+      onSuccess: set,
+    }),
+    lateJoiner: useMutation({
+      mutationFn: async (b: { group_id: string; student_id: string }) => post("late-joiner", b)(),
+      onSuccess: set,
+    }),
+    remove: useMutation({
+      mutationFn: async () => {
+        await apiClient.delete(`/api/v1/performance/matrix/${id}`, params);
+      },
+      onSuccess: () => qc.invalidateQueries({ queryKey: matrixKeys.all }),
+    }),
+  };
+}
+
+export async function fetchMatrixSuggestion(branchId: string, id: string) {
+  return (
+    await apiClient.get<{ groups: { name: string; emoji: string; color: string; student_ids: string[]; avg_prior_pct: number | null }[]; issues: string[]; based_on_tests?: number }>(
+      `/api/v1/performance/matrix/${id}/suggest`,
+      { params: { branch_id: branchId } },
+    )
+  ).data;
+}
+
+export async function downloadMatrixCertificate(branchId: string, id: string, groupId: string, name: string) {
+  const res = await apiClient.get(`/api/v1/performance/matrix/${id}/certificate`, {
+    params: { branch_id: branchId, group_id: groupId },
+    responseType: "blob",
+  });
+  const url = window.URL.createObjectURL(res.data as Blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `MATRIX_${name.replace(/[^A-Za-z0-9._-]+/g, "_")}_certificate.pdf`;
   document.body.appendChild(a);
   a.click();
   a.remove();
