@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import type { ReactNode } from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import { PortalSidebar } from "@/components/layout/portal-sidebar";
 import { filterAccounts, type StaffAccountRow } from "@/app/(dashboard)/teacher-accounts/_components/accounts";
@@ -13,7 +14,15 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
 }));
 vi.mock("@/components/layout/intent-link", () => ({
-  IntentLink: ({ children, href, className }: any) => (
+  IntentLink: ({
+    children,
+    href,
+    className,
+  }: {
+    children: ReactNode;
+    href: string;
+    className?: string;
+  }) => (
     <a href={href} className={className}>
       {children}
     </a>
@@ -21,11 +30,11 @@ vi.mock("@/components/layout/intent-link", () => ({
 }));
 vi.mock("@/components/layout/notification-bell", () => ({ NotificationBell: () => null }));
 vi.mock("@/store/user-store", () => ({
-  useUserStore: (selector: any) =>
+  useUserStore: (selector: (s: unknown) => unknown) =>
     selector({ user: { first_name: "Ravi", last_name: "Kale", roles: ["teacher_portal"] } }),
 }));
 vi.mock("@/store/auth-store", () => ({
-  useAuthStore: (selector: any) => selector({ logout: vi.fn() }),
+  useAuthStore: (selector: (s: unknown) => unknown) => selector({ logout: vi.fn() }),
 }));
 vi.mock("@/services/api-client", () => ({
   default: {
