@@ -1,6 +1,6 @@
 """Admin leave-request management — ``/api/v1/admin/leave-requests``.
 
-Academic head / branch admin review teacher leave requests and approve or
+Academic head / branch admin review staff leave requests (every department) and approve or
 reject them (super_admin bypasses via ``require_roles``). Only an approved leave
 blocks scheduling, so this queue is the gate between a teacher's request and the
 timetable being affected.
@@ -82,7 +82,8 @@ class QuotaUpdate(BaseModel):
 
 
 class WofOpeningSet(BaseModel):
-    teacher_id: uuid.UUID
+    staff_id: uuid.UUID | None = None
+    teacher_id: uuid.UUID | None = None  # older clients
     opening_balance: float
     as_of_date: date
 
@@ -129,7 +130,7 @@ async def set_wof(
     session: AsyncSession = Depends(get_db),
 ):
     out = await leave_settings_service.set_wof_opening(
-        session, branch_id=branch_id, teacher_id=body.teacher_id,
+        session, branch_id=branch_id, staff_id=body.staff_id, teacher_id=body.teacher_id,
         opening_balance=body.opening_balance, as_of_date=body.as_of_date,
         user_id=current_user["user_id"],
     )

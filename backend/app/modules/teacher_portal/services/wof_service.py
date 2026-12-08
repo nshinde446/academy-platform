@@ -13,7 +13,7 @@ from __future__ import annotations
 import uuid
 from datetime import date
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.attendance.models.attendance_models import StaffDailyAttendance
@@ -60,17 +60,26 @@ async def _present_days(
     return full + 0.5 * half
 
 
-async def balance(session: AsyncSession, staff: Staff) -> dict | None:
-    """The teacher's live WOF balance, or None when no opening has been seeded
-    (WOF not tracked for this teacher yet)."""
-    if staff.linked_teacher_id is None:
-        return None
-    opening = (await session.execute(
+async def opening_for(session: AsyncSession, staff: Staff) -> TeacherWofOpening | None:
+    """The staff member's seeded opening (any department). Rows from before
+    migration 0082 may carry only the linked teacher id."""
+    owner = TeacherWofOpening.staff_id == staff.id
+    if staff.linked_teacher_id is not None:
+        owner = or_(owner, TeacherWofOpening.teacher_id == staff.linked_teacher_id)
+    rows = (await session.execute(
         select(TeacherWofOpening).where(
-            TeacherWofOpening.teacher_id == staff.linked_teacher_id,
-            TeacherWofOpening.is_deleted == False,  # noqa: E712
+            owner, TeacherWofOpening.is_deleted == False,  # noqa: E712
         )
-    )).scalar_one_or_none()
+    )).scalars().all()
+    # Prefer the staff-keyed row if both exist.
+    rows = sorted(rows, key=lambda o: o.staff_id != staff.id)
+    return rows[0] if rows else None
+
+
+async def balance(session: AsyncSession, staff: Staff) -> dict | None:
+    """The staff member's live WOF balance, or None when no opening has been
+    seeded (WOF not tracked for them yet)."""
+    opening = await opening_for(session, staff)
     if opening is None:
         return None
 

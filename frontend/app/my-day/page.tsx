@@ -10,6 +10,7 @@ interface Profile {
   name: string;
   employee_code: string;
   department: string | null;
+  is_teaching?: boolean;
 }
 interface Lecture {
   batch: string;
@@ -104,6 +105,10 @@ export default function OverviewPage() {
     loadDay(date);
   }, [date, loadDay]);
 
+  // Non-teaching staff are judged against their shift start and have no
+  // lectures; teachers against their first lecture. Unknown → teacher layout.
+  const teaching = profile?.is_teaching !== false;
+
   return (
     <div className="flex flex-col gap-6">
       {/* Page heading */}
@@ -112,7 +117,7 @@ export default function OverviewPage() {
         <p className="text-sm text-muted-foreground">
           {profile
             ? `${profile.name} · ${profile.employee_code}${profile.department ? ` · ${profile.department}` : ""}`
-            : "Your attendance and lectures at a glance"}
+            : "Your attendance at a glance"}
         </p>
       </div>
 
@@ -140,7 +145,9 @@ export default function OverviewPage() {
       )}
 
       {/* Day view: attendance + lectures side by side on desktop. */}
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,22rem)_1fr]">
+      <div
+        className={`grid gap-4 ${teaching ? "lg:grid-cols-[minmax(0,22rem)_1fr]" : "max-w-md"}`}
+      >
         <div className="flex flex-col gap-3">
           <div className="flex items-center gap-2">
             <label className="text-sm font-medium" htmlFor="day-date">
@@ -164,7 +171,10 @@ export default function OverviewPage() {
                 <Field label="IN" value={day.attendance.in ?? "Not available"} />
                 <Field label="OUT" value={day.attendance.out ?? "—"} />
                 <Field label="Status" value={day.attendance.status} />
-                <Field label="First lecture" value={day.first_lecture_start ?? "—"} />
+                <Field
+                  label={teaching ? "First lecture" : "Shift start"}
+                  value={day.first_lecture_start ?? "—"}
+                />
                 <Field
                   label="Late minutes"
                   value={day.late_minutes == null ? "Not available" : String(day.late_minutes)}
@@ -184,7 +194,8 @@ export default function OverviewPage() {
           ) : null}
         </div>
 
-        {/* Lectures */}
+        {/* Lectures (teaching staff only) */}
+        {teaching && (
         <div className="flex flex-col gap-2">
           <h2 className="text-sm font-semibold">Lectures</h2>
           {loading ? (
@@ -214,6 +225,7 @@ export default function OverviewPage() {
             ))
           )}
         </div>
+        )}
       </div>
     </div>
   );

@@ -223,4 +223,5 @@ async def test_wof_report_xlsx(db_session: AsyncSession, seed_data):
     # Header row at 4, first data row at 5.
     assert ws.cell(row=4, column=1).value == "Sr No"
     assert ws.cell(row=5, column=2).value == "Asha Rao"
-    assert ws.cell(row=5, column=6).value == "9"  # WOF balance
+    assert ws.cell(row=5, column=4).value == "MSA-Teachers"  # department
+    assert ws.cell(row=5, column=7).value == "9"  # WOF balance

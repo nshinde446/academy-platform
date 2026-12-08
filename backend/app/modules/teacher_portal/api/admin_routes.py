@@ -1,4 +1,5 @@
-"""Admin management of teacher login accounts — ``/api/v1/admin/teacher-accounts``.
+"""Admin management of staff portal login accounts (every department) —
+``/api/v1/admin/teacher-accounts`` (path kept for compatibility).
 
 Role-gated (super_admin / branch_admin / accounts). Temporary passwords are
 returned once in the response body and never stored in plain text or logged.
@@ -36,11 +37,13 @@ async def list_teacher_accounts(
     branch_id: uuid.UUID = Query(...),
     status: str | None = Query(default=None),
     q: str | None = Query(default=None),
+    department_id: uuid.UUID | None = Query(default=None),
     current_user: dict = Depends(require_roles(_ADMIN_ROLES)),
     session: AsyncSession = Depends(get_db),
 ):
     return await admin_service.list_accounts(
-        session, branch_id=branch_id, status_filter=status, q=q
+        session, branch_id=branch_id, status_filter=status, q=q,
+        department_id=department_id,
     )
 
 
@@ -52,7 +55,7 @@ async def bulk_create(
     current_user: dict = Depends(require_roles(_ADMIN_ROLES)),
     session: AsyncSession = Depends(get_db),
 ):
-    """Create accounts for active Teachers-department staff without one. Returns
+    """Create accounts for the chosen staff (any department) without one. Returns
     the temporary passwords ONCE (the admin downloads/hands them out)."""
     staff_ids = None
     if body and body.get("staff_ids"):

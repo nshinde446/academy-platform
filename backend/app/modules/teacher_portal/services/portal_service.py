@@ -69,6 +69,11 @@ def _fine_visible(cfg: dict, day: date, now_local: datetime) -> bool:
     return (now_local.hour * 60 + now_local.minute) >= close_minute
 
 
+def is_teaching(s: Staff) -> bool:
+    """Teaching staff: marked TEACHING or linked to a teacher record."""
+    return s.staff_type == "TEACHING" or s.linked_teacher_id is not None
+
+
 async def profile(session: AsyncSession, staff_id: uuid.UUID) -> dict:
     s = await _staff(session, staff_id)
     dept = (await session.execute(
@@ -78,6 +83,8 @@ async def profile(session: AsyncSession, staff_id: uuid.UUID) -> dict:
         "name": f"{s.first_name} {s.last_name}".strip(),
         "employee_code": s.emp_code,
         "department": dept.name if dept else None,
+        "staff_type": s.staff_type,
+        "is_teaching": is_teaching(s),
         "title": s.title,
         "designation": s.designation,
         "shift_start": s.shift_start,

@@ -8,6 +8,10 @@ class TeacherProfile(BaseModel):
     name: str
     employee_code: str
     department: str | None = None
+    # TEACHING / NON_TEACHING. The portal hides teaching-only sections
+    # (productivity, weekend plan, self-assessment) when is_teaching is false.
+    staff_type: str | None = None
+    is_teaching: bool = True
     # Read-only employment details (admin-managed; shown but never self-edited).
     title: str | None = None
     designation: str | None = None

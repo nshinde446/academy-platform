@@ -14,9 +14,11 @@ import { useToast } from "@/components/ui/toast";
 import apiClient, { apiErrorMessage } from "@/services/api-client";
 
 interface WofRow {
-  teacher_id: string;
+  staff_id: string;
+  teacher_id: string | null;
   emp_code: string | null;
   name: string;
+  department: string | null;
   opening_balance: number | null;
   as_of_date: string | null;
   accrued: number | null;
@@ -41,6 +43,7 @@ export default function LeaveSettingsPage() {
   const [asOf, setAsOf] = useState(`${now.getFullYear()}-09-26`);
   const [wof, setWof] = useState<WofRow[]>([]);
   const [openings, setOpenings] = useState<Record<string, string>>({});
+  const [wofDept, setWofDept] = useState("all");
   const [loading, setLoading] = useState(true);
   const [tick, setTick] = useState(0); // bump to refetch after a save
 
@@ -63,7 +66,7 @@ export default function LeaveSettingsPage() {
           paid: q.data.quotas.paid?.toString() ?? "",
         });
         setWof(w.data);
-        setOpenings(Object.fromEntries(w.data.map((r) => [r.teacher_id, r.opening_balance?.toString() ?? ""])));
+        setOpenings(Object.fromEntries(w.data.map((r) => [r.staff_id, r.opening_balance?.toString() ?? ""])));
       } catch {
         /* non-super-admins get 403; page shows the notice below */
       } finally {
@@ -89,12 +92,12 @@ export default function LeaveSettingsPage() {
   }
 
   async function saveWof(row: WofRow) {
-    const val = openings[row.teacher_id];
+    const val = openings[row.staff_id];
     if (val === "" || val == null) return;
     try {
       await apiClient.put(
         "/api/v1/admin/leave-settings/wof",
-        { teacher_id: row.teacher_id, opening_balance: Number(val), as_of_date: asOf },
+        { staff_id: row.staff_id, opening_balance: Number(val), as_of_date: asOf },
         { params: { branch_id: branchId } },
       );
       toast.success(`Saved ${row.name}`);
@@ -128,7 +131,10 @@ export default function LeaveSettingsPage() {
 
   const years = Array.from({ length: 4 }, (_, i) => now.getFullYear() - i);
 
-  // Any paid type left blank or at 0 means teachers will see "Not set / 0" for it.
+  const departments = [...new Set(wof.map((r) => r.department ?? "—"))].sort();
+  const shownWof = wofDept === "all" ? wof : wof.filter((r) => (r.department ?? "—") === wofDept);
+
+  // Any paid type left blank or at 0 means staff will see "Not set / 0" for it.
   const quotaMissing =
     !loading && canEdit && Object.values(quotas).some((v) => v === "" || Number(v) === 0);
 
@@ -136,7 +142,7 @@ export default function LeaveSettingsPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="Leave Settings"
-        description="Set the per-year leave quota for each type, and each teacher's opening Weekly-Off balance. Super Admin only."
+        description="Set the per-year leave quota for each type, and each staff member's opening Weekly-Off balance (all departments). Super Admin only."
       >
         <div className="flex items-center gap-2">
           <Label htmlFor="year" className="text-xs">Year</Label>
@@ -159,7 +165,7 @@ export default function LeaveSettingsPage() {
           <h2 className="text-sm font-semibold">Leave quota ({year})</h2>
           {quotaMissing && (
             <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
-              One or more leave types are blank or 0 for {year}. Teachers will see “Not set” or
+              One or more leave types are blank or 0 for {year}. Staff will see “Not set” or
               “0 available” for those types until you enter the days here and click Save quotas.
             </p>
           )}
@@ -183,7 +189,15 @@ export default function LeaveSettingsPage() {
         <CardContent className="flex flex-col gap-3 pt-5">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <h2 className="text-sm font-semibold">Weekly-Off balances</h2>
-            <div className="flex items-end gap-2">
+            <div className="flex flex-wrap items-end gap-2">
+              <div className="flex flex-col gap-1">
+                <Label htmlFor="wofdept" className="text-xs">Department</Label>
+                <select id="wofdept" className="h-9 rounded-md border bg-background px-2 text-sm"
+                  value={wofDept} onChange={(e) => setWofDept(e.target.value)}>
+                  <option value="all">All departments</option>
+                  {departments.map((d) => <option key={d} value={d}>{d}</option>)}
+                </select>
+              </div>
               <div className="flex flex-col gap-1">
                 <Label htmlFor="asof" className="text-xs">Opening as of</Label>
                 <Input id="asof" type="date" className="w-40" value={asOf}
@@ -195,14 +209,15 @@ export default function LeaveSettingsPage() {
           </div>
           {loading ? (
             <p className="text-sm text-muted-foreground">Loading…</p>
-          ) : wof.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No teachers found.</p>
+          ) : shownWof.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No staff found.</p>
           ) : (
             <Table containerClassName="rounded-md border">
               <TableHeader>
                 <TableRow>
-                  <TableHead>Teacher</TableHead>
+                  <TableHead>Name</TableHead>
                   <TableHead>Code</TableHead>
+                  <TableHead>Department</TableHead>
                   <TableHead>Opening</TableHead>
                   <TableHead className="text-right">Earned</TableHead>
                   <TableHead className="text-right">Current balance</TableHead>
@@ -210,14 +225,15 @@ export default function LeaveSettingsPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {wof.map((r) => (
-                  <TableRow key={r.teacher_id}>
+                {shownWof.map((r) => (
+                  <TableRow key={r.staff_id}>
                     <TableCell>{r.name}</TableCell>
                     <TableCell className="font-mono text-xs">{r.emp_code ?? "—"}</TableCell>
+                    <TableCell className="text-xs text-muted-foreground">{r.department ?? "—"}</TableCell>
                     <TableCell>
                       <Input type="number" step="0.5" className="h-8 w-24" disabled={!canEdit}
-                        value={openings[r.teacher_id] ?? ""}
-                        onChange={(e) => setOpenings((o) => ({ ...o, [r.teacher_id]: e.target.value }))} />
+                        value={openings[r.staff_id] ?? ""}
+                        onChange={(e) => setOpenings((o) => ({ ...o, [r.staff_id]: e.target.value }))} />
                     </TableCell>
                     <TableCell className="text-right">{r.accrued ?? "—"}</TableCell>
                     <TableCell className="text-right font-medium">{r.current_balance ?? "—"}</TableCell>
