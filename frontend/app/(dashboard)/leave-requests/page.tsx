@@ -10,8 +10,14 @@ import { useBranchId } from "@/store/user-store";
 
 interface LeaveRequest {
   id: string;
-  teacher_id: string;
-  teacher_name: string;
+  staff_id: string | null;
+  teacher_id: string | null;
+  name: string;
+  employee_code: string | null;
+  department: string | null;
+  leave_type: string;
+  half_day: boolean;
+  days: number | null;
   start_date: string;
   end_date: string;
   reason: string | null;
@@ -104,8 +110,24 @@ export default function LeaveRequestsPage() {
             <Card key={l.id}>
               <CardContent className="flex flex-wrap items-center justify-between gap-3 pt-4">
                 <div className="min-w-0">
-                  <div className="text-sm font-medium">{l.teacher_name}</div>
+                  <div className="text-sm font-medium">
+                    {l.name}
+                    {l.employee_code ? (
+                      <span className="ml-1.5 font-mono text-xs text-muted-foreground">
+                        {l.employee_code}
+                      </span>
+                    ) : null}
+                    {l.department ? (
+                      <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+                        · {l.department}
+                      </span>
+                    ) : null}
+                  </div>
                   <div className="text-xs text-muted-foreground">
+                    <span className="capitalize">{l.leave_type === "lwp" ? "Leave without pay" : l.leave_type}</span>
+                    {l.half_day ? " (half day)" : ""}
+                    {l.days != null ? ` · ${l.days} day${l.days === 1 ? "" : "s"}` : ""}
+                    {" · "}
                     {l.start_date}
                     {l.end_date !== l.start_date ? ` → ${l.end_date}` : ""}
                     {l.reason ? ` · ${l.reason}` : ""}

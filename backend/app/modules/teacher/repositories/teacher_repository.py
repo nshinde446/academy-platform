@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.teacher.models.teacher_models import (
@@ -77,6 +77,27 @@ async def list_leaves(
     if status is not None:
         query = query.where(TeacherLeave.approval_status == status)
     result = await session.execute(query.order_by(TeacherLeave.start_date))
+    return list(result.scalars().all())
+
+
+async def list_leaves_for_staff(
+    session: AsyncSession,
+    branch_id: uuid.UUID,
+    staff_id: uuid.UUID,
+    teacher_id: uuid.UUID | None = None,
+) -> list[TeacherLeave]:
+    """One staff member's leaves. Includes rows keyed only by their linked
+    teacher id (admin-entered teacher leaves from the schedule screen)."""
+    owner = TeacherLeave.staff_id == staff_id
+    if teacher_id is not None:
+        owner = or_(owner, TeacherLeave.teacher_id == teacher_id)
+    result = await session.execute(
+        select(TeacherLeave).where(
+            TeacherLeave.branch_id == branch_id,
+            TeacherLeave.is_deleted == False,  # noqa: E712
+            owner,
+        ).order_by(TeacherLeave.start_date)
+    )
     return list(result.scalars().all())
 
 

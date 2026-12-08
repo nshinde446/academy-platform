@@ -1,4 +1,9 @@
-"""Admin management of teacher login accounts (spec section 3 Admin APIs).
+"""Admin management of staff portal login accounts (spec section 3 Admin APIs).
+
+Covers every department — teachers, office, housekeeping, security, … — not
+only the Teachers department. All accounts share the ``teacher_portal`` role
+(the key is kept for compatibility; it is the staff self-service portal), so
+the allowlist middleware limits every one of them to /auth/* and /me/*.
 
 Create (bulk), reset password, unlock, disable/enable. Username = employee code;
 a random temporary password is issued and returned ONCE (never stored in plain
@@ -47,8 +52,8 @@ async def _portal_role(session: AsyncSession) -> Role:
     )).scalar_one_or_none()
     if role is None:
         role = Role(
-            name=PORTAL_ROLE, display_name="Teacher Portal",
-            description="Read-only teacher login portal (own attendance + fines).",
+            name=PORTAL_ROLE, display_name="Staff Portal",
+            description="Staff self-service portal (own attendance, fines, leave).",
         )
         session.add(role)
         await session.flush()
@@ -60,20 +65,14 @@ async def _min_len(session: AsyncSession) -> int:
     return int(cfg.get("min_password_length") or 8)
 
 
-async def _teachers_dept_staff(
+async def _eligible_staff(
     session: AsyncSession, branch_id: uuid.UUID, staff_ids: list[uuid.UUID] | None,
 ) -> list[Staff]:
-    """Active staff in a Teachers department (department name contains
-    'teacher'), optionally narrowed to ``staff_ids``."""
-    q = (
-        select(Staff)
-        .join(Department, Department.id == Staff.department_id)
-        .where(
-            Staff.branch_id == branch_id,
-            Staff.is_deleted == False,  # noqa: E712
-            Staff.status == "active",
-            func.lower(Department.name).like("%teacher%"),
-        )
+    """Active staff in ANY department, optionally narrowed to ``staff_ids``."""
+    q = select(Staff).where(
+        Staff.branch_id == branch_id,
+        Staff.is_deleted == False,  # noqa: E712
+        Staff.status == "active",
     )
     if staff_ids:
         q = q.where(Staff.id.in_(staff_ids))
@@ -102,17 +101,18 @@ async def bulk_create(
     session: AsyncSession, *, branch_id: uuid.UUID, actor_id: uuid.UUID,
     staff_ids: list[uuid.UUID] | None = None, ip: str | None = None,
 ) -> list[dict]:
-    """Create login accounts for active Teachers-department staff that don't yet
-    have one. Returns ``[{employee_code, name, temporary_password}]`` ONCE."""
+    """Create login accounts for the chosen active staff (any department) that
+    don't yet have one; with no ``staff_ids``, every active staff member without
+    an account. Returns ``[{employee_code, name, temporary_password}]`` ONCE."""
     role = await _portal_role(session)
     min_len = await _min_len(session)
     created: list[dict] = []
-    for s in await _teachers_dept_staff(session, branch_id, staff_ids):
+    for s in await _eligible_staff(session, branch_id, staff_ids):
         if await _user_for_staff(session, s.id) is not None:
             continue  # already has an account
         temp = _gen_temp_password(min_len)
         user = User(
-            email=f"{s.emp_code}@teacher.local",
+            email=f"{s.emp_code}@staff.local",
             password_hash=hash_password(temp),
             first_name=s.first_name, last_name=s.last_name,
             username=s.emp_code, staff_id=s.id, primary_branch_id=branch_id,
@@ -125,7 +125,7 @@ async def bulk_create(
         )
         await audit_service.log_action(
             session, user_id=actor_id, action="CREATE", table_name="users",
-            record_id=user.id, new_values={"username": s.emp_code, "teacher_account": True},
+            record_id=user.id, new_values={"username": s.emp_code, "portal_account": True},
             ip_address=ip, branch_id=branch_id,
         )
         await auth_events.record(
@@ -203,37 +203,60 @@ async def set_enabled(
 
 async def list_accounts(
     session: AsyncSession, *, branch_id: uuid.UUID, status_filter: str | None = None,
-    q: str | None = None,
+    q: str | None = None, department_id: uuid.UUID | None = None,
 ) -> list[dict]:
-    """Teacher accounts with status + last login, for the admin screen."""
-    query = select(User).where(
-        User.staff_id.isnot(None), User.is_deleted == False,  # noqa: E712
-        User.primary_branch_id == branch_id,
+    """Every active staff member in the branch (all departments) with their
+    portal-account status — ``none`` when no account has been created yet."""
+    staff_q = (
+        select(Staff, Department.name)
+        .outerjoin(Department, Department.id == Staff.department_id)
+        .where(
+            Staff.branch_id == branch_id,
+            Staff.is_deleted == False,  # noqa: E712
+            Staff.status == "active",
+        )
     )
-    users = list((await session.execute(query)).scalars().all())
+    if department_id is not None:
+        staff_q = staff_q.where(Staff.department_id == department_id)
+    staff_rows = (await session.execute(staff_q)).all()
+    users = {
+        u.staff_id: u for u in (await session.execute(
+            select(User).where(
+                User.staff_id.isnot(None), User.is_deleted == False,  # noqa: E712
+            )
+        )).scalars().all()
+    }
     out = []
     now = datetime.now(timezone.utc)
-    for u in users:
-        locked = u.locked_until is not None and (
-            u.locked_until.replace(tzinfo=timezone.utc) if u.locked_until.tzinfo is None
-            else u.locked_until
-        ) > now
-        if u.status != "active":
-            st = "disabled"
-        elif locked:
-            st = "locked"
-        elif u.must_change_password:
-            st = "must_change_password"
+    needle = (q or "").lower()
+    for s, dept in staff_rows:
+        u = users.get(s.id)
+        if u is None:
+            st = "none"
         else:
-            st = "active"
+            locked = u.locked_until is not None and (
+                u.locked_until.replace(tzinfo=timezone.utc) if u.locked_until.tzinfo is None
+                else u.locked_until
+            ) > now
+            if u.status != "active":
+                st = "disabled"
+            elif locked:
+                st = "locked"
+            elif u.must_change_password:
+                st = "must_change_password"
+            else:
+                st = "active"
         if status_filter and st != status_filter:
             continue
-        name = f"{u.first_name} {u.last_name}".strip()
-        if q and q.lower() not in (u.username or "").lower() and q.lower() not in name.lower():
+        name = f"{s.first_name} {s.last_name}".strip()
+        if needle and needle not in (s.emp_code or "").lower() and needle not in name.lower():
             continue
         out.append({
-            "staff_id": u.staff_id, "employee_code": u.username, "name": name,
-            "status": st, "last_login_at": u.last_login_at.isoformat() if u.last_login_at else None,
+            "staff_id": s.id, "employee_code": s.emp_code, "name": name,
+            "department_id": s.department_id, "department": dept,
+            "staff_type": s.staff_type, "has_account": u is not None,
+            "status": st,
+            "last_login_at": u.last_login_at.isoformat() if u and u.last_login_at else None,
         })
     out.sort(key=lambda r: r["employee_code"] or "")
     return out

@@ -8,7 +8,7 @@ import { PortalSidebar } from "@/components/layout/portal-sidebar";
 import { Toast, Toaster } from "@/components/ui/toast";
 import { useUserStore } from "@/store/user-store";
 
-// The teacher self-service portal shell. Desktop/laptop gets a fixed left
+// The staff self-service portal shell (every department). Desktop/laptop gets a fixed left
 // sidebar + a wide content column; narrow screens collapse the sidebar into a
 // slide-in drawer behind a top bar — responsive, not mobile-only.
 export default function PortalLayout({ children }: { children: ReactNode }) {
@@ -61,7 +61,7 @@ export default function PortalLayout({ children }: { children: ReactNode }) {
             >
               {drawerOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
             </button>
-            <span className="text-[13px] font-semibold">Teacher Portal</span>
+            <span className="text-[13px] font-semibold">Staff Portal</span>
           </div>
 
           <main className="flex-1 overflow-y-auto px-4 py-6 md:px-8">

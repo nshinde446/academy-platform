@@ -129,7 +129,7 @@ const ADMIN_SECTION: NavSection = {
   label: "Administration",
   items: [
     { label: "Users", href: "/users" },
-    { label: "Teacher Accounts", href: "/teacher-accounts" },
+    { label: "Staff Accounts", href: "/teacher-accounts" },
     { label: "Leave Requests", href: "/leave-requests" },
     { label: "Leave Settings", href: "/leave-settings" },
     { label: "Weekend Work", href: "/weekend-work", isNew: true },

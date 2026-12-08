@@ -18,6 +18,7 @@ import type { ComponentType } from "react";
 import { useUserStore } from "@/store/user-store";
 import { useAuthStore } from "@/store/auth-store";
 import { NotificationBell } from "@/components/layout/notification-bell";
+import { TEACHING_ONLY_HREFS, usePortalProfile } from "@/hooks/use-portal-profile";
 
 interface PortalNavItem {
   label: string;
@@ -25,9 +26,8 @@ interface PortalNavItem {
   icon: ComponentType<{ className?: string }>;
 }
 
-// The teacher self-service sections. Overview is today's attendance + lectures;
-// the rest land in later slices (placeholders for now) but the nav is stable so
-// the shell reads as a complete portal.
+// The staff self-service sections (every department). Productivity, Weekend
+// Plan and Self-Assessment are teaching-only and hidden for non-teaching staff.
 const NAV: PortalNavItem[] = [
   { label: "Overview", href: "/my-day", icon: LayoutDashboard },
   { label: "Attendance", href: "/my-day/attendance", icon: CalendarDays },
@@ -48,14 +48,20 @@ export function PortalSidebar({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname() ?? "";
   const user = useUserStore((s) => s.user);
   const logout = useAuthStore((s) => s.logout);
+  const profile = usePortalProfile();
+  // Teaching-only items stay hidden until the profile says this is a teacher,
+  // so non-teaching staff never see them flash in.
+  const nav = NAV.filter(
+    (item) => !TEACHING_ONLY_HREFS.has(item.href) || profile?.is_teaching === true,
+  );
 
   const initials =
     user?.first_name && user?.last_name
       ? `${user.first_name[0]}${user.last_name[0]}`.toUpperCase()
-      : "T";
+      : "S";
   const fullName = user
-    ? `${user.first_name ?? ""} ${user.last_name ?? ""}`.trim() || "Teacher"
-    : "Teacher";
+    ? `${user.first_name ?? ""} ${user.last_name ?? ""}`.trim() || "Staff"
+    : "Staff";
 
   return (
     <aside className="flex h-full w-60 shrink-0 flex-col border-r bg-sidebar">
@@ -68,14 +74,14 @@ export function PortalSidebar({ onNavigate }: { onNavigate?: () => void }) {
             Matrix Science Academy
           </span>
           <span className="truncate text-[9.5px] font-semibold uppercase tracking-[0.06em] text-brand-gold">
-            Teacher Portal
+            Staff Portal
           </span>
         </div>
       </div>
 
       {/* Nav */}
       <nav className="flex flex-1 flex-col gap-0.5 overflow-y-auto p-2">
-        {NAV.map((item) => {
+        {nav.map((item) => {
           const active = isActive(pathname, item.href);
           const Icon = item.icon;
           return (
@@ -111,7 +117,8 @@ export function PortalSidebar({ onNavigate }: { onNavigate?: () => void }) {
           <div className="flex min-w-0 flex-1 flex-col leading-tight">
             <span className="truncate text-[12.5px] font-medium">{fullName}</span>
             <span className="truncate text-[11px] text-muted-foreground">
-              {user?.roles?.includes("teacher_portal") ? "Teacher" : "Signed in"}
+              {profile?.department ??
+                (user?.roles?.includes("teacher_portal") ? "Staff" : "Signed in")}
             </span>
           </div>
           <NotificationBell />

@@ -78,8 +78,14 @@ class TeacherLeave(BaseModel):
 
     __tablename__ = "teacher_leaves"
 
-    teacher_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("teachers.id"), nullable=False
+    # Set for a teacher's leave (scheduling blocks their lectures on it). NULL for
+    # non-teaching staff (migration 0082), whose leave is keyed by staff_id only.
+    teacher_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("teachers.id"), nullable=True
+    )
+    # The staff member the leave belongs to — every department (migration 0082).
+    staff_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("staff.id"), nullable=True, index=True
     )
     branch_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("branch.id"), nullable=False
@@ -146,10 +152,15 @@ class TeacherWofOpening(BaseModel):
     __tablename__ = "teacher_wof_openings"
     __table_args__ = (
         UniqueConstraint("teacher_id", name="uq_teacher_wof_opening"),
+        UniqueConstraint("staff_id", name="uq_wof_opening_staff"),
     )
 
-    teacher_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("teachers.id"), nullable=False
+    # Legacy teacher key; NULL for non-teaching staff (migration 0082).
+    teacher_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("teachers.id"), nullable=True
+    )
+    staff_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("staff.id"), nullable=True
     )
     branch_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("branch.id"), nullable=False

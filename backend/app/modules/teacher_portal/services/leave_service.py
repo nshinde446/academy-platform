@@ -1,10 +1,14 @@
-"""Teacher leave — apply + balance + history (Teacher Portal Changes 2/3/4).
+"""Staff leave — apply + balance + history (Teacher Portal Changes 2/3/4,
+extended to every department in migration 0082).
 
-A teacher applies for typed leave (casual/sick/paid/lwp) from the portal; the
-request starts ``pending`` and only blocks scheduling once the academic head
-approves it. The teacher id is resolved from the session's staff link
-(``staff.linked_teacher_id``) so a teacher can only ever file/cancel their own
-leave. Balance per type = Quota − Used(approved) − Pending (LWP unlimited).
+Any staff member with a portal login (teaching or non-teaching: office,
+housekeeping, security, …) applies for typed leave (casual/sick/paid/lwp); the
+request starts ``pending`` and is approved or rejected from Leave Requests. The
+leave is keyed by the session's own ``staff_id``, so a person can only ever
+file/cancel their own leave. For teachers the row also carries
+``teacher_id`` (``staff.linked_teacher_id``) so an approved leave blocks their
+lectures in scheduling. Balance per type = Quota − Used(approved) − Pending
+(LWP unlimited); quotas are branch-wide, the same for every department.
 """
 
 from __future__ import annotations
@@ -18,10 +22,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.audit.services import audit_service
 from app.modules.lectures.models.lecture_models import Holiday
-from app.modules.staff.models.staff_models import Staff
+from app.modules.staff.models.staff_models import Department, Staff
 from app.modules.teacher.models.teacher_models import (
     LeaveTypeQuota,
-    Teacher,
     TeacherLeave,
 )
 from app.modules.teacher.repositories import teacher_repository
@@ -41,24 +44,31 @@ async def _staff(session: AsyncSession, staff_id: uuid.UUID) -> Staff:
     return s
 
 
-async def _teacher_for_staff(session: AsyncSession, staff_id: uuid.UUID) -> tuple[Teacher, Staff]:
-    s = await _staff(session, staff_id)
-    if s.linked_teacher_id is None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="This account is not linked to a teaching record, so leave "
-                   "cannot be applied here. Please contact the office.",
-        )
-    t = await teacher_repository.get_by_id(session, s.linked_teacher_id)
-    if t is None:
-        raise HTTPException(status_code=404, detail="Teacher record not found")
-    return t, s
+async def _own_leaves(session: AsyncSession, s: Staff) -> list[TeacherLeave]:
+    return await teacher_repository.list_leaves_for_staff(
+        session, s.branch_id, s.id, s.linked_teacher_id
+    )
+
+
+def _owns(s: Staff, leave: TeacherLeave) -> bool:
+    if leave.staff_id is not None:
+        return leave.staff_id == s.id
+    return s.linked_teacher_id is not None and leave.teacher_id == s.linked_teacher_id
+
+
+def _parse_off(raw: str | None) -> set[int]:
+    return {int(p) for p in (raw or "").split(",") if p.strip().isdigit()}
+
+
+def _weekly_off_set_default() -> set[int]:
+    from app.core.config.settings import get_settings
+    return _parse_off(get_settings().STAFF_WEEKLY_OFF_DAYS)
 
 
 def _weekly_off_set(staff: Staff) -> set[int]:
-    from app.core.config.settings import get_settings
-    raw = staff.weekly_off_days if staff.weekly_off_days is not None else get_settings().STAFF_WEEKLY_OFF_DAYS
-    return {int(p) for p in (raw or "").split(",") if p.strip().isdigit()}
+    if staff.weekly_off_days is None:
+        return _weekly_off_set_default()
+    return _parse_off(staff.weekly_off_days)
 
 
 async def _holidays(session: AsyncSession, branch_id: uuid.UUID, start: date, end: date) -> set[date]:
@@ -139,10 +149,10 @@ async def apply_leave(
     if start_date > today + timedelta(days=365):
         raise HTTPException(status_code=422, detail="Leave is too far in the future.")
 
-    t, s = await _teacher_for_staff(session, staff_id)
+    s = await _staff(session, staff_id)
 
     # Overlap only against still-active (pending/approved) requests.
-    existing = await teacher_repository.list_leaves(session, t.branch_id, teacher_id=t.id)
+    existing = await _own_leaves(session, s)
     for e in existing:
         if e.approval_status in _ACTIVE and e.start_date <= end_date and e.end_date >= start_date:
             raise HTTPException(
@@ -151,14 +161,14 @@ async def apply_leave(
             )
 
     weekly_off = _weekly_off_set(s)
-    holidays = await _holidays(session, t.branch_id, start_date, end_date)
+    holidays = await _holidays(session, s.branch_id, start_date, end_date)
     days = _count_days(start_date, end_date, half_day, weekly_off, holidays)
     if days <= 0:
         raise HTTPException(status_code=422, detail="No working days in the selected range.")
 
     # Quota check for paid types (Q4 default: block, suggest LWP).
     if leave_type in QUOTA_TYPES:
-        bal = await _type_balance(session, t, s, leave_type, start_date.year)
+        bal = await _type_balance(session, s, leave_type, start_date.year)
         if bal["available"] is not None and days > bal["available"]:
             raise HTTPException(
                 status_code=422,
@@ -167,7 +177,7 @@ async def apply_leave(
             )
 
     leave = await teacher_repository.create_leave(
-        session, teacher_id=t.id, branch_id=t.branch_id,
+        session, staff_id=s.id, teacher_id=s.linked_teacher_id, branch_id=s.branch_id,
         start_date=start_date, end_date=end_date, reason=reason,
         approval_status="pending", requested_by=user_id,
         leave_type=leave_type, half_day=half_day,
@@ -176,24 +186,23 @@ async def apply_leave(
         session, user_id=user_id, action="CREATE", table_name="teacher_leaves",
         record_id=leave.id,
         new_values={"leave_request": True, "type": leave_type, "days": days, "status": "pending"},
-        ip_address=ip, branch_id=t.branch_id,
+        ip_address=ip, branch_id=s.branch_id,
     )
     return _row(leave, days)
 
 
 async def _leaves_for_year(
-    session: AsyncSession, teacher: Teacher, year: int
+    session: AsyncSession, staff: Staff, year: int
 ) -> list[TeacherLeave]:
-    rows = await teacher_repository.list_leaves(session, teacher.branch_id, teacher_id=teacher.id)
-    return [r for r in rows if r.start_date.year == year]
+    return [r for r in await _own_leaves(session, staff) if r.start_date.year == year]
 
 
 async def _type_balance(
-    session: AsyncSession, teacher: Teacher, staff: Staff, leave_type: str, year: int
+    session: AsyncSession, staff: Staff, leave_type: str, year: int
 ) -> dict:
     quota = (await session.execute(
         select(LeaveTypeQuota.quota_days).where(
-            LeaveTypeQuota.branch_id == teacher.branch_id,
+            LeaveTypeQuota.branch_id == staff.branch_id,
             LeaveTypeQuota.year == year,
             LeaveTypeQuota.leave_type == leave_type,
             LeaveTypeQuota.is_deleted == False,  # noqa: E712
@@ -203,10 +212,10 @@ async def _type_balance(
 
     weekly_off = _weekly_off_set(staff)
     used = pending = 0.0
-    for lv in await _leaves_for_year(session, teacher, year):
+    for lv in await _leaves_for_year(session, staff, year):
         if lv.leave_type != leave_type or lv.approval_status not in _ACTIVE:
             continue
-        hol = await _holidays(session, teacher.branch_id, lv.start_date, lv.end_date)
+        hol = await _holidays(session, staff.branch_id, lv.start_date, lv.end_date)
         d = _count_days(lv.start_date, lv.end_date, lv.half_day, weekly_off, hol)
         if lv.approval_status == "approved":
             used += d
@@ -224,11 +233,11 @@ async def _type_balance(
 
 
 async def balance(session: AsyncSession, staff_id: uuid.UUID, year: int) -> dict:
-    """Per-type balance cards for the signed-in teacher (Change 3)."""
-    t, s = await _teacher_for_staff(session, staff_id)
+    """Per-type balance cards for the signed-in staff member (Change 3)."""
+    s = await _staff(session, staff_id)
     return {
         "year": year,
-        "types": [await _type_balance(session, t, s, lt, year) for lt in LEAVE_TYPES],
+        "types": [await _type_balance(session, s, lt, year) for lt in LEAVE_TYPES],
     }
 
 
@@ -241,8 +250,8 @@ async def my_leaves(
     status_filter: str | None = None,
 ) -> list[dict]:
     """My requests, newest first, with filters (Change 4)."""
-    t, s = await _teacher_for_staff(session, staff_id)
-    rows = await teacher_repository.list_leaves(session, t.branch_id, teacher_id=t.id)
+    s = await _staff(session, staff_id)
+    rows = await _own_leaves(session, s)
     weekly_off = _weekly_off_set(s)
     out: list[dict] = []
     for r in sorted(rows, key=lambda x: (x.created_at or datetime.min.replace(tzinfo=timezone.utc)), reverse=True):
@@ -252,7 +261,7 @@ async def my_leaves(
             continue
         if status_filter and r.approval_status != status_filter:
             continue
-        hol = await _holidays(session, t.branch_id, r.start_date, r.end_date)
+        hol = await _holidays(session, s.branch_id, r.start_date, r.end_date)
         out.append(_row(r, _count_days(r.start_date, r.end_date, r.half_day, weekly_off, hol)))
     return out
 
@@ -261,9 +270,9 @@ async def cancel_leave(
     session: AsyncSession, *, staff_id: uuid.UUID, leave_id: uuid.UUID, user_id: uuid.UUID,
     ip: str | None = None,
 ) -> None:
-    t, _ = await _teacher_for_staff(session, staff_id)
+    s = await _staff(session, staff_id)
     leave = await teacher_repository.get_leave_by_id(session, leave_id)
-    if leave is None or leave.teacher_id != t.id:
+    if leave is None or not _owns(s, leave):
         raise HTTPException(status_code=404, detail="Leave request not found")
     if leave.approval_status != "pending":
         raise HTTPException(
@@ -278,7 +287,7 @@ async def cancel_leave(
     await audit_service.log_action(
         session, user_id=user_id, action="UPDATE", table_name="teacher_leaves",
         record_id=leave.id, new_values={"approval_status": "cancelled"}, ip_address=ip,
-        branch_id=t.branch_id,
+        branch_id=s.branch_id,
     )
 
 
@@ -287,12 +296,33 @@ async def cancel_leave(
 async def list_requests(
     session: AsyncSession, *, branch_id: uuid.UUID, status_filter: str | None = None,
 ) -> list[dict]:
+    """Every department's leave requests for the branch, with who asked."""
     rows = await teacher_repository.list_leaves(session, branch_id, status=status_filter)
+    staff_rows = (await session.execute(
+        select(Staff, Department.name)
+        .outerjoin(Department, Department.id == Staff.department_id)
+        .where(Staff.branch_id == branch_id)
+    )).all()
+    by_id = {st.id: (st, dept) for st, dept in staff_rows}
+    by_teacher = {st.linked_teacher_id: (st, dept) for st, dept in staff_rows
+                  if st.linked_teacher_id is not None and not st.is_deleted}
     out: list[dict] = []
     for r in rows:
-        t = await teacher_repository.get_by_id(session, r.teacher_id)
-        name = f"{t.first_name} {t.last_name}".strip() if t else "—"
-        out.append({**_row(r), "teacher_id": r.teacher_id, "teacher_name": name})
+        hit = by_id.get(r.staff_id) if r.staff_id else by_teacher.get(r.teacher_id)
+        if hit is not None:
+            st, dept = hit
+            name, code = f"{st.first_name} {st.last_name}".strip(), st.emp_code
+            weekly_off = _weekly_off_set(st)
+        else:
+            t = await teacher_repository.get_by_id(session, r.teacher_id) if r.teacher_id else None
+            name = f"{t.first_name} {t.last_name}".strip() if t else "—"
+            code, dept, weekly_off = None, None, _weekly_off_set_default()
+        hol = await _holidays(session, branch_id, r.start_date, r.end_date)
+        days = _count_days(r.start_date, r.end_date, r.half_day, weekly_off, hol)
+        out.append({
+            **_row(r, days), "staff_id": r.staff_id, "teacher_id": r.teacher_id,
+            "name": name, "teacher_name": name, "employee_code": code, "department": dept,
+        })
     out.sort(key=lambda x: x["start_date"], reverse=True)
     return out
 
