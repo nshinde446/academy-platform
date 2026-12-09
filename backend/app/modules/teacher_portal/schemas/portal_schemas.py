@@ -100,6 +100,22 @@ class LeaveApply(BaseModel):
     reason: str | None = None
 
 
+class LateArrivalSubmit(BaseModel):
+    """Prior intimation of late arrival: the day, expected time (HH:MM) and a
+    required reason."""
+
+    date: date
+    expected_arrival: str
+    reason: str
+
+
+class FineDecision(BaseModel):
+    """HR decision on one fined day: KEEP or WAIVE, with an optional note."""
+
+    decision: str
+    note: str | None = None
+
+
 class LeaveDecision(BaseModel):
     """Admin approve/reject note (optional)."""
 

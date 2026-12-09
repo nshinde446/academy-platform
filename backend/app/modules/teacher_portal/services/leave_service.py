@@ -188,7 +188,27 @@ async def apply_leave(
         new_values={"leave_request": True, "type": leave_type, "days": days, "status": "pending"},
         ip_address=ip, branch_id=s.branch_id,
     )
+    from app.modules.teacher_portal.services import admin_notify
+
+    await admin_notify.notify_admins(
+        session, branch_id=s.branch_id, record_type=admin_notify.RECORD_LEAVE,
+        record_id=leave.id, actor_user_id=user_id,
+        message=(f"Staff {_staff_name(s)} has applied for {leave_type} leave: "
+                 f"{_span(start_date, end_date, half_day)} (awaiting approval)."),
+    )
     return _row(leave, days)
+
+
+def _staff_name(s: Staff) -> str:
+    return f"{s.first_name} {s.last_name}".strip()
+
+
+def _span(start: date, end: date, half_day: bool = False) -> str:
+    def f(d: date) -> str:
+        return f"{d.day} {d.strftime('%b')}"
+    if start == end:
+        return f(start) + (" (half day)" if half_day else "")
+    return f"{f(start)} – {f(end)}"
 
 
 async def _leaves_for_year(
@@ -349,4 +369,27 @@ async def decide(
         record_id=leave.id, new_values={"approval_status": leave.approval_status}, ip_address=ip,
         branch_id=branch_id,
     )
+    if approve:
+        await _notify_on_leave(session, leave, actor_id)
     return _row(leave)
+
+
+async def _notify_on_leave(session: AsyncSession, leave: TeacherLeave, actor_id: uuid.UUID) -> None:
+    """Spec §3: "Staff [Name] is on Leave" to the other admins once approved."""
+    from app.modules.teacher_portal.services import admin_notify
+
+    st = None
+    if leave.staff_id is not None:
+        st = (await session.execute(select(Staff).where(Staff.id == leave.staff_id))).scalar_one_or_none()
+    elif leave.teacher_id is not None:
+        st = (await session.execute(select(Staff).where(
+            Staff.linked_teacher_id == leave.teacher_id, Staff.is_deleted == False,  # noqa: E712
+        ))).scalars().first()
+    if st is None:
+        return
+    await admin_notify.notify_admins(
+        session, branch_id=leave.branch_id, record_type=admin_notify.RECORD_LEAVE,
+        record_id=leave.id, actor_user_id=actor_id, skip_user_id=actor_id,
+        message=(f"Staff {_staff_name(st)} is on Leave: "
+                 f"{_span(leave.start_date, leave.end_date, leave.half_day)}."),
+    )

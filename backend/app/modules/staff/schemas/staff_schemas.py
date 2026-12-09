@@ -139,7 +139,12 @@ class StaffDayRegisterRow(BaseModel):
     reference: str | None = None  # "HH:MM"
     late_minutes: int = 0
     fine: float = 0.0
+    # HR review (prior intimation spec): fine before a waiver + KEEP/WAIVE.
+    fine_original: float = 0.0
+    fine_decision: str | None = None
     flags: list[str] = []
+    # The staff member's prior intimation of late arrival for the day.
+    intimation: dict | None = None
 
 
 class StaffManualMarkRequest(BaseModel):

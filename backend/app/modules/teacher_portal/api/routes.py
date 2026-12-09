@@ -21,6 +21,7 @@ from app.core.database.session import get_db
 from app.modules.auth.models.auth_models import User
 from app.modules.auth.permissions.rbac import get_current_user
 from app.modules.teacher_portal.schemas.portal_schemas import (
+    LateArrivalSubmit,
     LeaveApply,
     MonthSummary,
     ProfileContactUpdate,
@@ -33,6 +34,7 @@ from app.modules.teacher_portal.schemas.portal_schemas import (
 from app.modules.teacher_portal.services import (
     auth_events,
     config_service,
+    late_intimation_service,
     leave_service,
     notification_inbox_service,
     portal_service,
@@ -549,3 +551,42 @@ async def withdraw_leave(
         ip=request.client.host if request.client else None,
     )
     return {"message": "withdrawn"}
+
+
+# ── Late arrival prior intimation (Staff Prior Intimation spec §2) ────────────
+
+
+@me_router.get("/late-arrivals")
+async def my_late_arrivals(
+    me: TeacherSession = Depends(get_current_teacher),
+    session: AsyncSession = Depends(get_db),
+):
+    return await late_intimation_service.my_list(session, staff_id=me.staff_id)
+
+
+@me_router.post("/late-arrivals", status_code=status.HTTP_201_CREATED)
+async def submit_late_arrival(
+    body: LateArrivalSubmit,
+    request: Request,
+    me: TeacherSession = Depends(get_current_teacher),
+    session: AsyncSession = Depends(get_db),
+):
+    return await late_intimation_service.submit(
+        session, staff_id=me.staff_id, user_id=me.user_id, day=body.date,
+        expected_arrival=body.expected_arrival, reason=body.reason,
+        ip=request.client.host if request.client else None,
+    )
+
+
+@me_router.delete("/late-arrivals/{intimation_id}")
+async def cancel_late_arrival(
+    intimation_id: uuid.UUID,
+    request: Request,
+    me: TeacherSession = Depends(get_current_teacher),
+    session: AsyncSession = Depends(get_db),
+):
+    await late_intimation_service.cancel(
+        session, staff_id=me.staff_id, user_id=me.user_id, intimation_id=intimation_id,
+        ip=request.client.host if request.client else None,
+    )
+    return {"message": "cancelled"}

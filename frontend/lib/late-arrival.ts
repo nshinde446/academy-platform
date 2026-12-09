@@ -1,0 +1,91 @@
+/** Shared helpers for the late-arrival prior intimation + HR fine review. */
+
+export type FineDecision = "KEEP" | "WAIVE";
+
+export interface LateArrivalNotice {
+  id: string;
+  date: string; // yyyy-mm-dd
+  expected_arrival: string; // HH:MM (24h)
+  reason: string;
+  submitted_at: string | null;
+  can_cancel: boolean;
+  fine_decision: FineDecision | null;
+  fine_decision_note: string | null;
+}
+
+export interface MyLateArrivals {
+  today: string;
+  upcoming: LateArrivalNotice[];
+  past: LateArrivalNotice[];
+}
+
+export const REASON_MIN = 3;
+export const REASON_MAX = 300;
+export const MAX_DAYS_AHEAD = 30;
+
+/** "10:40" → "10:40 AM", "13:05" → "1:05 PM". Unparseable input is returned as-is. */
+export function time12h(hhmm: string | null | undefined): string {
+  if (!hhmm) return "—";
+  const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm);
+  if (!m) return hhmm;
+  const h = Number(m[1]);
+  const suffix = h < 12 ? "AM" : "PM";
+  return `${h % 12 || 12}:${m[2]} ${suffix}`;
+}
+
+/** yyyy-mm-dd → dd-mm-yyyy. */
+export function ddmmyyyy(iso: string): string {
+  const [y, m, d] = iso.split("-");
+  return `${d}-${m}-${y}`;
+}
+
+/** yyyy-mm-dd shifted by ``days`` (calendar arithmetic, no timezone drift). */
+export function addDays(iso: string, days: number): string {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+/** Local (browser) today as yyyy-mm-dd. */
+export function localToday(now: Date = new Date()): string {
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+}
+
+/** Client-side check before submit; the server re-validates everything. */
+export function validateNotice(
+  input: { date: string; time: string; reason: string },
+  today: string,
+  nowHHMM: string,
+): string | null {
+  if (!input.date) return "Pick the date.";
+  if (input.date < today) return "You can only inform for today or a future date.";
+  if (input.date > addDays(today, MAX_DAYS_AHEAD)) return `You can inform at most ${MAX_DAYS_AHEAD} days ahead.`;
+  if (!/^\d{2}:\d{2}$/.test(input.time)) return "Enter your expected arrival time.";
+  if (input.date === today && input.time <= nowHHMM) return "That time has already passed.";
+  const r = input.reason.trim();
+  if (r.length < REASON_MIN) return "Please enter a reason / remark.";
+  if (r.length > REASON_MAX) return `Reason must be at most ${REASON_MAX} characters.`;
+  return null;
+}
+
+export const DECISION_LABEL: Record<FineDecision, string> = {
+  KEEP: "Fine kept",
+  WAIVE: "Fine waived",
+};
+
+export const DECISION_CHIP: Record<FineDecision | "PENDING", string> = {
+  KEEP: "bg-red-500/15 text-red-700 dark:text-red-300",
+  WAIVE: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+  PENDING: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+};
+
+/** How a day's fine reads once HR has reviewed it. */
+export function fineLabel(
+  fine: number | null | undefined,
+  decision: FineDecision | null | undefined,
+  original: number | null | undefined,
+): string {
+  if (decision === "WAIVE") return original ? `Waived (was ₹${original})` : "Waived";
+  if (!fine) return "—";
+  return decision === "KEEP" ? `₹${fine} · reviewed` : `₹${fine}`;
+}

@@ -39,6 +39,7 @@ from app.modules.staff.schemas.staff_schemas import (
     StaffUpdate,
 )
 from app.modules.staff.services import import_service, staff_service
+from app.modules.teacher_portal.schemas.portal_schemas import FineDecision
 
 router = APIRouter(prefix="/staff", tags=["staff"])
 
@@ -212,6 +213,48 @@ async def download_late_fine_report(
         session, branch_id=branch_id, staff_id=staff_id, start=start, end=end, fmt=fmt,
     )
     return _download(filename, data, mime)
+
+
+_FINE_REVIEWERS = ["super_admin", "branch_admin", "payroll_admin"]
+
+
+@router.get("/late-fine-review")
+async def late_fine_review(
+    branch_id: uuid.UUID = Query(...),
+    start: date = Query(...),
+    end: date = Query(...),
+    only_intimated: bool = Query(False),
+    decision: str | None = Query(None, description="PENDING | KEEP | WAIVE"),
+    current_user: dict = Depends(require_roles(_FINE_REVIEWERS)),
+    session: AsyncSession = Depends(get_db),
+):
+    """Every fined day in the range with the staff member's prior intimation
+    (reason, expected time) and HR's keep/waive decision."""
+    from app.modules.attendance.services import staff_fine_review_service
+
+    return await staff_fine_review_service.list_fined_days(
+        session, branch_id=branch_id, start=start, end=end,
+        only_intimated=only_intimated, decision=decision,
+    )
+
+
+@router.post("/late-fine-review/{day_id}/decision")
+async def decide_late_fine(
+    day_id: uuid.UUID,
+    body: FineDecision,
+    request: Request,
+    branch_id: uuid.UUID = Query(...),
+    current_user: dict = Depends(require_roles(_FINE_REVIEWERS)),
+    session: AsyncSession = Depends(get_db),
+):
+    """Keep (deduct) or waive one day's late fine. Applies to that day only."""
+    from app.modules.attendance.services import staff_fine_review_service
+
+    return await staff_fine_review_service.decide(
+        session, branch_id=branch_id, day_id=day_id, decision=body.decision,
+        note=body.note, actor_id=current_user["user_id"],
+        ip=request.client.host if request.client else None,
+    )
 
 
 @router.get("/faculty-activity/summary")

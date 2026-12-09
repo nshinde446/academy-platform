@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import apiClient, { apiErrorMessage } from "@/services/api-client";
+import { fineLabel, type FineDecision } from "@/lib/late-arrival";
 
 interface Profile {
   name: string;
@@ -26,7 +27,13 @@ interface DayData {
   attendance: { in: string | null; out: string | null; status: string };
   first_lecture_start: string | null;
   late_minutes: number | null;
-  fine: { amount: number | null; visible: boolean };
+  fine: {
+    amount: number | null;
+    visible: boolean;
+    decision?: FineDecision | null;
+    original?: number | null;
+    note?: string | null;
+  };
   lectures: Lecture[];
 }
 interface MonthSummary {
@@ -185,7 +192,7 @@ export default function OverviewPage() {
                     day.fine.visible
                       ? day.fine.amount == null
                         ? "—"
-                        : `₹${day.fine.amount}`
+                        : fineLabel(day.fine.amount, day.fine.decision, day.fine.original)
                       : "Pending until day close"
                   }
                 />

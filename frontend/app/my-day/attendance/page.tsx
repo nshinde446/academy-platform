@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import apiClient, { apiErrorMessage } from "@/services/api-client";
+import { fineLabel, type FineDecision } from "@/lib/late-arrival";
 
 interface Row {
   date: string;
@@ -13,6 +14,9 @@ interface Row {
   hours: string | null;
   late_minutes: number | null;
   fine: number | null;
+  fine_decision?: FineDecision | null;
+  fine_original?: number | null;
+  fine_note?: string | null;
   status: string | null;
   closed: boolean;
   future: boolean;
@@ -215,7 +219,12 @@ export default function PortalAttendancePage() {
                           <td className="px-3 py-2">{r.out ?? "—"}</td>
                           <td className="px-3 py-2">{r.hours ?? "—"}</td>
                           <td className="px-3 py-2 text-right">{r.late_minutes ?? "—"}</td>
-                          <td className="px-3 py-2 text-right">{r.fine ? `₹${r.fine}` : "—"}</td>
+                          <td
+                            className={`px-3 py-2 text-right ${r.fine_decision === "WAIVE" ? "text-emerald-700 dark:text-emerald-300" : ""}`}
+                            title={r.fine_note ? `HR note: ${r.fine_note}` : undefined}
+                          >
+                            {fineLabel(r.fine, r.fine_decision, r.fine_original)}
+                          </td>
                           <td className="px-3 py-2"><StatusPill code={r.status} /></td>
                         </>
                       )}
