@@ -286,6 +286,10 @@ async def day_register(
         session, branch_id=branch_id, staff=staff, start=day, end=day,
         tz_name=tz_name, with_punches=False,
     )
+    from app.modules.attendance.services import staff_fine_review_service as review
+
+    intimations = await review.intimations_by_day(
+        session, branch_id=branch_id, start=day, end=day)
 
     out: list[dict] = []
     for s in staff:
@@ -325,9 +329,18 @@ async def day_register(
             "reference": fig["reference"] if fig else None,
             "late_minutes": fig["late_minutes"] if fig else 0,
             "fine": fig["fine"] if fig else 0.0,
+            "fine_original": fig["fine_raw"] if fig else 0.0,
+            "fine_decision": fig["fine_decision"] if fig else None,
             "flags": fig["flags"] if fig else [],
+            "intimation": _intimation_brief(intimations.get((s.id, day))),
         })
     return out
+
+
+def _intimation_brief(i) -> dict | None:
+    if i is None:
+        return None
+    return {"expected_arrival": i.expected_arrival, "reason": i.reason}
 
 
 async def _marked_by_labels(

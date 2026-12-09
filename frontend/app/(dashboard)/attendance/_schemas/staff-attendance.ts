@@ -25,7 +25,12 @@ export interface StaffDayRegisterRow {
   reference?: string | null;
   late_minutes?: number;
   fine?: number;
+  // HR review (prior intimation spec): the fine before a waiver + KEEP/WAIVE.
+  fine_original?: number;
+  fine_decision?: "KEEP" | "WAIVE" | null;
   flags?: string[];
+  // The staff member's advance notice of late arrival for this day.
+  intimation?: { expected_arrival: string; reason: string } | null;
 }
 
 // Manager hand-enters a staff In Time (and optionally Out Time) when the device

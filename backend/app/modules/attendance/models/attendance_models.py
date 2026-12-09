@@ -195,6 +195,45 @@ class StaffDailyAttendance(BaseModel):
         DateTime(timezone=True), nullable=True
     )
 
+    # ── HR fine review (Prior Intimation spec, mig 0083) ────────────────────
+    # KEEP | WAIVE | NULL (not reviewed). Kept separate from ``fine_amount`` so
+    # a recalculation never wipes the decision, and the original fine stays on
+    # record. ``staff_policy_service.day_figures`` applies a WAIVE (fine → 0),
+    # so every report, the portal and payroll see the same figure.
+    fine_decision: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    fine_decision_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    fine_decided_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id"), nullable=True
+    )
+    fine_decided_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class StaffLateIntimation(BaseModel):
+    """A staff member's advance notice that they will arrive late on a day
+    (Prior Intimation spec §2). It never cancels a fine by itself — the reason
+    is shown against that day in the late-fine review so HR can keep or waive.
+
+    One live notice per staff per day (re-submitting edits it); cancelling sets
+    ``is_deleted``. Times are branch-local wall-clock ``HH:MM``."""
+
+    __tablename__ = "staff_late_intimations"
+    __table_args__ = (
+        Index("ix_staff_late_intimations_branch_date", "branch_id", "intimation_date"),
+    )
+
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("branch.id"), nullable=False
+    )
+    staff_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("staff.id"), nullable=False, index=True
+    )
+    intimation_date: Mapped[date] = mapped_column(Date, nullable=False)
+    expected_arrival: Mapped[str] = mapped_column(String(5), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
 
 class StaffShiftPattern(BaseModel):
     """A staff member's regular shift for one weekday (FRS §3). Seven rows per

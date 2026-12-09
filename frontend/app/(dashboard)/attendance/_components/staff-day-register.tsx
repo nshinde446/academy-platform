@@ -21,6 +21,7 @@ import {
   FlagBadges,
   formatRupees,
 } from "../../staff/_components/attendance-flags";
+import { time12h } from "@/lib/late-arrival";
 
 const SELECT_CLASS =
   "h-9 rounded-lg border border-input bg-background px-3 text-sm";
@@ -248,9 +249,25 @@ export function StaffDayRegister({
                         {r.late_minutes ? ` · ${r.late_minutes} min late` : ""}
                       </span>
                     )}
+                    {r.intimation && (
+                      <span
+                        className="mt-0.5 block max-w-[16rem] truncate text-[11px] text-amber-800 dark:text-amber-200"
+                        title={r.intimation.reason}
+                      >
+                        Informed: by {time12h(r.intimation.expected_arrival)} · {r.intimation.reason}
+                      </span>
+                    )}
                   </TableCell>
                   <TableCell className="hidden md:table-cell text-right tabular-nums text-sm">
-                    {r.fine ? formatRupees(r.fine) : "—"}
+                    {r.fine_decision === "WAIVE" ? (
+                      <span className="text-emerald-700 dark:text-emerald-300" title="Waived after HR review">
+                        Waived <span className="text-muted-foreground line-through">{formatRupees(r.fine_original ?? 0)}</span>
+                      </span>
+                    ) : r.fine ? (
+                      formatRupees(r.fine)
+                    ) : (
+                      "—"
+                    )}
                   </TableCell>
                   <TableCell className="text-right">
                     <StatusBadge status={r.status} />

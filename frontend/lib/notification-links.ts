@@ -7,6 +7,12 @@ export function notificationHref(n: { record_type: string | null; record_id: str
     case "ptm_request":
     case "perf_job":
       return "/performance/ptm";
+    case "late_arrival":
+      return "/home#upcoming-absences";
+    case "leave_request":
+      return "/leave-requests";
+    case "fine_decision":
+      return "/my-day/attendance";
     case "matrix":
       return n.record_id ? `/performance/matrix/${n.record_id}` : "/performance/matrix";
     default:

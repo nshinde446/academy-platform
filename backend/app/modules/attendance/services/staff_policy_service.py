@@ -674,28 +674,47 @@ def day_figures(
     row: StaffDailyAttendance, staff: Staff, tz_name: str, slabs: list[LateFineSlab]
 ) -> dict:
     """The late/fine/flags figures every report shows for a day row — stored
-    evaluation when present, legacy computation otherwise."""
+    evaluation when present, legacy computation otherwise.
+
+    An HR waiver (``fine_decision == WAIVE``) is applied here, the one place
+    every reader (late-fine report, register, exceptions, portal, payroll) gets
+    its fine from: ``fine`` becomes 0 and ``fine_raw`` keeps the original."""
     tz = get_tz(tz_name)
     if row.evaluated_at is not None:
         ref = _utc(row.reference_at)
-        return {
+        return _with_decision(row, {
             "late_minutes": int(row.late_minutes or 0),
             "fine": float(row.fine_amount or 0),
             "reference_kind": row.reference_kind,
             "reference": ref.astimezone(tz).strftime("%H:%M") if ref else None,
             "flags": stored_flags(row),
             "evaluated": True,
-        }
+        })
     mins, fine, ref = legacy_fine(row, staff, tz_name, slabs)
     flags = [LATE] if mins > 0 else []
     if row.signoff == "MISSING" and row.first_in is not None:
         flags.append(INCOMPLETE)
     if row.source == "MANUAL":
         flags.append(MANUAL_PUNCH)
-    return {
+    return _with_decision(row, {
         "late_minutes": mins, "fine": fine, "reference_kind": "SHIFT",
         "reference": _hhmm(ref), "flags": flags, "evaluated": False,
-    }
+    })
+
+
+FINE_KEEP = "KEEP"
+FINE_WAIVE = "WAIVE"
+
+
+def _with_decision(row: StaffDailyAttendance, fig: dict) -> dict:
+    raw = fig["fine"]
+    decision = getattr(row, "fine_decision", None) if raw > 0 else None
+    fig["fine_raw"] = raw
+    fig["fine_decision"] = decision
+    fig["waived"] = decision == FINE_WAIVE
+    if fig["waived"]:
+        fig["fine"] = 0.0
+    return fig
 
 
 def cap_monthly(total: float, policy: Policy) -> float:

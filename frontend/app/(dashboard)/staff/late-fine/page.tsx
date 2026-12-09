@@ -2,13 +2,16 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { useBranchId } from "@/store/user-store";
+import { useBranchId, useRoles } from "@/store/user-store";
 import apiClient from "@/services/api-client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PageHeader } from "@/components/layout/page-header";
 import { useStaff } from "../_hooks/use-staff";
+import { LateFineReview } from "./_components/late-fine-review";
+
+const REVIEW_ROLES = ["super_admin", "branch_admin", "payroll_admin"];
 
 function isoToday(): string {
   return new Date().toISOString().slice(0, 10);
@@ -30,6 +33,8 @@ async function downloadFile(path: string, params: URLSearchParams) {
 
 export default function LateFinePage() {
   const { branchId } = useBranchId();
+  const { roles } = useRoles();
+  const canReview = roles.some((r) => REVIEW_ROLES.includes(r));
   const staffQuery = useStaff(branchId);
   const staff = staffQuery.data ?? [];
 
@@ -119,6 +124,8 @@ export default function LateFinePage() {
           </span>
         </div>
       </div>
+
+      {canReview && <LateFineReview branchId={branchId} />}
     </div>
   );
 }

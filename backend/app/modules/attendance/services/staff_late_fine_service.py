@@ -130,7 +130,11 @@ async def generate(
 
     from app.modules.attendance.services import staff_policy_service as policy
 
+    from app.modules.attendance.services import staff_fine_review_service as review
+
     pol = await policy.get_policy(session, branch_id)
+    intimations = await review.intimations_by_day(
+        session, branch_id=branch_id, start=start, end=end, staff_id=staff_id)
     rows: list[dict] = []
     any_evaluated = False
     for d in days:
@@ -157,6 +161,10 @@ async def generate(
             "color": color,
             "basis": _BASIS.get(fig["reference_kind"], "—"),
             "flags": ", ".join(policy.FLAG_LABELS[f] for f in fig["flags"]),
+            "intimation": _intimation_text(
+                intimations.get((staff.id, d.attendance_date)), d.attendance_date,
+                in_local, fig["reference"], tz) if fig["fine_raw"] > 0 else "",
+            "decision": _decision_text(fig, d.fine_decision_note),
         })
 
     total = policy.cap_monthly(sum(r["fine"] for r in rows), pol)
@@ -183,7 +191,36 @@ async def generate(
 # ── Renderers ────────────────────────────────────────────────────────────────
 
 _HEADERS = ["Date", "Reference Time", "IN Time", "Late IN",
-            "Late Minutes", "Fine Amount", "Judged Against", "Flags"]
+            "Late Minutes", "Fine Amount", "Judged Against", "Flags",
+            "Prior Intimation", "HR Decision"]
+
+
+def _intimation_text(i, day, in_local, reference_hhmm, tz) -> str:
+    """The staff member's advance reason for a fined day (spec §4), e.g.
+    ``Expected 10:40 — Vehicle breakdown [Later than informed]``."""
+    if i is None:
+        return "No reason available"
+    from app.modules.attendance.services import staff_fine_review_service as review
+
+    f = review.intimation_flags(
+        i, day=day, in_local=in_local, reference_hhmm=reference_hhmm, tz=tz)
+    tags = []
+    if f["informed_after_start"]:
+        tags.append("Informed after start")
+    if f["arrived_after_expected"]:
+        tags.append("Later than informed")
+    text = f"Expected {i.expected_arrival} — {i.reason}"
+    return text + (f" [{'; '.join(tags)}]" if tags else "")
+
+
+def _decision_text(fig: dict, note: str | None) -> str:
+    if fig.get("fine_raw", 0) <= 0:
+        return ""
+    d = fig.get("fine_decision")
+    if d is None:
+        return "Not reviewed"
+    text = f"Waived (was Rs {fig['fine_raw']:g})" if d == "WAIVE" else "Kept"
+    return text + (f" — {note}" if note else "")
 
 _BASIS = {"LECTURE": "First lecture", "SHIFT": "Shift start"}
 
@@ -250,13 +287,15 @@ def _html(r: dict, gen: str) -> str:
         f"<td class='c'>{int(row['fine'])}</td>"
         f"<td class='c'>{ex._esc(row.get('basis', ''))}</td>"
         f"<td>{ex._esc(row.get('flags', ''))}</td>"
+        f"<td>{ex._esc(row.get('intimation', ''))}</td>"
+        f"<td>{ex._esc(row.get('decision', ''))}</td>"
         "</tr>"
         for row in r["rows"]
     )
     empty = "" if r["rows"] else "<p class='sub'>No attendance data for this selection.</p>"
     total_row = (
         f"<tr><td colspan='5' style='text-align:right;font-weight:bold'>Total Fine</td>"
-        f"<td class='c' style='font-weight:bold'>{int(r['total'])}</td><td colspan='2'></td></tr>"
+        f"<td class='c' style='font-weight:bold'>{int(r['total'])}</td><td colspan='4'></td></tr>"
         if r["rows"] else ""
     )
     doc = (
@@ -297,6 +336,8 @@ def _xlsx(r: dict) -> bytes:
         ws.cell(row=i, column=6, value=int(row["fine"]))
         ws.cell(row=i, column=7, value=row.get("basis", ""))
         ws.cell(row=i, column=8, value=row.get("flags", ""))
+        ws.cell(row=i, column=9, value=row.get("intimation", ""))
+        ws.cell(row=i, column=10, value=row.get("decision", ""))
     if r["rows"]:
         tr = head + 1 + len(r["rows"])
         ws.cell(row=tr, column=4, value="Total Fine").font = Font(bold=True)
@@ -313,7 +354,7 @@ def _xlsx(r: dict) -> bytes:
         for i, ln in enumerate(r["note_lines"], start=1):
             ws.cell(row=nr + i, column=1, value=ln)
 
-    for c, w in enumerate((12, 16, 10, 10, 14, 14, 16, 30), start=1):
+    for c, w in enumerate((12, 16, 10, 10, 14, 14, 16, 30, 40, 26), start=1):
         from openpyxl.utils import get_column_letter
         ws.column_dimensions[get_column_letter(c)].width = w
     return ex._xlsx_bytes(wb)

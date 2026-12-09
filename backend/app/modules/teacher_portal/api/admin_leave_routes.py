@@ -18,7 +18,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database.session import get_db
 from app.modules.auth.permissions.rbac import require_roles
 from app.modules.teacher_portal.schemas.portal_schemas import LeaveDecision
-from app.modules.teacher_portal.services import leave_service, leave_settings_service
+from app.modules.teacher_portal.services import (
+    late_intimation_service,
+    leave_service,
+    leave_settings_service,
+)
 
 leave_admin_router = APIRouter(prefix="/admin/leave-requests", tags=["teacher-leave"])
 leave_settings_router = APIRouter(prefix="/admin/leave-settings", tags=["teacher-leave"])
@@ -41,6 +45,18 @@ async def list_requests(
     return await leave_service.list_requests(
         session, branch_id=branch_id, status_filter=status
     )
+
+
+@leave_admin_router.get("/upcoming")
+async def upcoming_leaves_and_late_arrivals(
+    branch_id: uuid.UUID = Query(...),
+    days: int = Query(default=14, ge=1, le=60),
+    current_user: dict = Depends(require_roles(_ADMIN_ROLES + ["payroll_admin"])),
+    session: AsyncSession = Depends(get_db),
+):
+    """Admin dashboard "Upcoming Leaves & Late Arrivals" (prior intimation spec §3)."""
+    return await late_intimation_service.upcoming_for_admin(
+        session, branch_id=branch_id, days=days)
 
 
 @leave_admin_router.post("/{leave_id}/approve")

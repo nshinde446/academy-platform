@@ -12,6 +12,7 @@ import {
   KpiGrid,
   SectionLabel,
 } from "@/components/dashboard/kpi-block";
+import { UpcomingAbsencesSection } from "@/components/dashboard/upcoming-absences";
 import { useRoster } from "../today/_hooks/use-roster";
 import {
   useAdherenceInsights,
@@ -43,8 +44,11 @@ export default function HomePage() {
   return <HomeDashboard />;
 }
 
+const ABSENCE_ROLES = ["super_admin", "branch_admin", "academic_head", "payroll_admin"];
+
 function HomeDashboard() {
   const user = useUserStore((s) => s.user);
+  const canSeeAbsences = (user?.roles ?? []).some((r) => ABSENCE_ROLES.includes(r));
   const branchId = user?.branch_roles?.[0]?.branch_id;
 
   const today = isoToday();
@@ -197,6 +201,9 @@ function HomeDashboard() {
           </CardContent>
         </Card>
       </section>
+
+      {/* Staff late-arrival notices + upcoming leave (Prior Intimation spec §3) */}
+      {canSeeAbsences && <UpcomingAbsencesSection branchId={branchId} />}
 
       {/* Needs your attention — paired list cards */}
       <section className="flex flex-col gap-3">

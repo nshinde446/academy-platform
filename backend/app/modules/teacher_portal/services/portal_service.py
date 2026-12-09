@@ -239,6 +239,10 @@ async def day(session: AsyncSession, staff_id: uuid.UUID, day_: date) -> dict:
         "fine": {
             "amount": (fine_amount if fine_visible else None),
             "visible": fine_visible,
+            "decision": (fig["fine_decision"] if (fig and fine_visible) else None),
+            "original": (fig["fine_raw"] if (fig and fine_visible and fig["waived"]) else None),
+            "note": (row.fine_decision_note
+                     if (fig and fine_visible and fig["fine_decision"]) else None),
         },
         "lectures": lectures,
     }
@@ -356,8 +360,10 @@ async def attendance(
         fig = policy.day_figures(r, s, tz_name, slabs) if (r is not None and in_local) else None
         late_min = fig["late_minutes"] if fig else None
         fine = None
+        decision = None
         if late_min and closed:
             fine = fig["fine"]
+            decision = fig["fine_decision"]
 
         out_rows.append({
             "date": d.isoformat(),
@@ -366,6 +372,9 @@ async def attendance(
             "hours": _hours(r.work_minutes if r else None) or ("Missing" if (r and in_local and not out_local) else None),
             "late_minutes": late_min,
             "fine": fine,
+            "fine_decision": decision,
+            "fine_original": fig["fine_raw"] if (decision and fig) else None,
+            "fine_note": r.fine_decision_note if decision else None,
             "status": code,
             "closed": closed,
             "future": False,
