@@ -183,15 +183,18 @@ async def test_ac02_ac03_star_form_and_total(db_session, seed_data, client):
     _, teacher = await _teacher(db_session, "96006")
     form = await client.get("/api/v1/me/self-assessment-form", cookies=_tcookie(teacher))
     cats = form.json()["categories"]
-    assert len(cats) == 5  # AC-02: all categories present
-    rated = [c for c in cats if c["rated"]]
-    assert len(rated) == 4
+    assert len(cats) == 6  # AC-02: all categories present (DOC-20261212 adds Office Rules)
+    assert not any(c["rated"] for c in cats)  # stars are automatic now
 
-    stars = [{"category_id": c["id"], "stars": v} for c, v in zip(rated, [4, 3, 4, 5])]
+    items = {it["name"]: it for c in cats for it in c["items"]}
+    lecture = next(it for n, it in items.items() if n.startswith("Regular lecture"))
+    weekly = items["Responsibility of weekly test"]
     save = await client.put("/api/v1/me/self-assessments", params={"submit": True},
                             json={"assess_date": "2026-11-16", "approver_id": None,
-                                  "miscellaneous_text": None, "items": [], "stars": stars},
+                                  "miscellaneous_text": None,
+                                  "items": [{"item_master_id": lecture["id"], "selected_value": "4"},
+                                            {"item_master_id": weekly["id"], "selected_value": "Yes"}]},
                             cookies=_tcookie(teacher))
     assert save.status_code == 200
-    assert save.json()["final_total_star"] == 16.0  # AC-03: 4+3+4+5
+    assert save.json()["final_total_star"] == 9.0  # AC-03: 4 lectures × 1 + weekly test 5
     assert save.json()["status"] == "PENDING"

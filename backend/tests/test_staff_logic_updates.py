@@ -296,3 +296,13 @@ async def test_detect_no_punch_out(db_session: AsyncSession, seed_data):
     await db_session.commit()
     got = await star_rules.detect(db_session, staff=s, day=day)
     assert got[cat.AUTO_NO_PUNCH] == 1
+
+
+def test_catalog_names_fit_their_columns():
+    """item_name is String(80) and category name String(80); SQLite doesn't
+    enforce lengths but Postgres does, so check here."""
+    for cat_name, _, items in cat.DEFAULT_CATALOG:
+        assert len(cat_name) <= 80
+        for it in items:
+            assert len(it.name) <= 80, it.name
+            assert it.auto_key is None or len(it.auto_key) <= 30

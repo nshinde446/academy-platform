@@ -124,8 +124,9 @@ DEFAULT_CATALOG: list[tuple[str, bool, list[ItemSpec]]] = [
     ]),
     ("General Office Rules", True, [
         ItemSpec("No punch in / punch out", "DEDUCTION_YESNO", -1, AUTO_NO_PUNCH),
-        ItemSpec("Break misuse (allowed: 1 lunch break of 30 minutes and 2 tea breaks "
-                 "of 20 minutes each)", "DEDUCTION_COUNT", -1, APPROVER),
+        # item_name is String(80): keep every name within it.
+        ItemSpec("Break misuse (allowed: 1 lunch 30 min + 2 tea breaks 20 min)",
+                 "DEDUCTION_COUNT", -1, APPROVER),
         ItemSpec("Mobile misuse", "DEDUCTION_COUNT", -1, APPROVER),
         ItemSpec("Improper dress", "DEDUCTION_YESNO", -1, APPROVER),
         ItemSpec("Misbehaviour", "DEDUCTION_COUNT", -2, APPROVER),
