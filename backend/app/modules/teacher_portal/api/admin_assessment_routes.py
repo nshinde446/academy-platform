@@ -28,6 +28,7 @@ class ItemCreate(BaseModel):
     input_type: str
     options: list[str] = []
     sort_order: int = 0
+    star_value: float | None = None  # stars per unit; negative for deductions
 
 
 class ItemUpdate(BaseModel):
@@ -35,6 +36,7 @@ class ItemUpdate(BaseModel):
     options: list[str] | None = None
     active: bool | None = None
     sort_order: int | None = None
+    star_value: float | None = None
 
 
 class CategoryUpdate(BaseModel):
@@ -62,7 +64,8 @@ async def add_item(
     return await cfg.add_item(
         session, branch_id=branch_id, user_id=current_user["user_id"],
         category_id=body.category_id, item_name=body.item_name,
-        input_type=body.input_type, options=body.options, sort_order=body.sort_order)
+        input_type=body.input_type, options=body.options, sort_order=body.sort_order,
+        star_value=body.star_value)
 
 
 @assessment_config_router.patch("/items/{item_id}")
@@ -76,7 +79,7 @@ async def update_item(
     return await cfg.update_item(
         session, branch_id=branch_id, user_id=current_user["user_id"], item_id=item_id,
         item_name=body.item_name, options=body.options, active=body.active,
-        sort_order=body.sort_order)
+        sort_order=body.sort_order, star_value=body.star_value)
 
 
 @assessment_config_router.patch("/categories/{category_id}")

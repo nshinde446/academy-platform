@@ -84,12 +84,20 @@ async def test_ranklist_tie_aware_and_subject_columns(db_session, seed_data):
     test, chem, st = await _setup(db_session, seed_data)
     rl = await test_service.get_ranklist(db_session, test.id, seed_data["branch_a"].id)
 
-    # Tie-aware: two students at 130 both rank 1; next (100) is rank 3, then 4.
+    # A and B tie on 130; DOC-20261212 §7.1 breaks it on the PCM order
+    # (Maths → Physics → Chemistry; no Maths here): A has more Physics (70 > 65).
     by_prn = {r["prn"]: r for r in rl["ranked"]}
+    assert rl["tie_break"] == {"stream": "PCM", "order": ["Physics", "Chemistry"]}
+    assert [r["prn"] for r in rl["ranked"]] == ["PRNA", "PRNB", "PRNC", "PRND"]
     assert by_prn["PRNA"]["rank"] == 1
-    assert by_prn["PRNB"]["rank"] == 1
-    assert by_prn["PRNC"]["rank"] == 3   # skips 2
+    assert by_prn["PRNB"]["rank"] == 2
+    assert by_prn["PRNC"]["rank"] == 3
     assert by_prn["PRND"]["rank"] == 4
+    # One test for two batches (§7.2/§7.3): each row names its batch + colour.
+    assert rl["multi_batch"] is True and len(rl["batches"]) == 2
+    assert by_prn["PRNA"]["batch_id"] == seed_data["batch"].id
+    assert by_prn["PRNC"]["batch_id"] == seed_data["batch_b"].id
+    assert by_prn["PRNA"]["batch_color"] != by_prn["PRNC"]["batch_color"]
     assert by_prn["PRNA"]["marks_obtained"] == 130
 
     # Per-subject columns present and populated.
@@ -112,6 +120,10 @@ async def test_ranklist_exports_carry_subject_columns(db_session, seed_data):
     assert "<th>%</th>" not in html and "<th class='c'>%</th>" not in html
     # Column colour scale reaches the PDF HTML: the top total (130) is painted.
     assert "background:#" in html
+
+    # Multi-batch: a Batch column, and the tie-break rule is printed.
+    assert "<th>Batch</th>" in html
+    assert "Equal totals: ranked by Physics, then Chemistry (PCM)." in html
 
     xlsx = ranklist_export.ranklist_xlsx(brand="Matrix Science Academy", ranklist=rl)
     assert xlsx[:2] == b"PK"  # a real .xlsx (zip) came back
@@ -154,3 +166,20 @@ async def test_student_history_has_subject_breakdown(db_session, seed_data):
     assert row["subject_marks"] == {"Physics": 70, "Chemistry": 60}
     assert row["marks_obtained"] == 130
     assert row["is_absent"] is False
+
+
+def test_tie_break_plan_and_key():
+    """§7.1: PCB = Biology → Physics → Chemistry / Maths; Botany + Zoology count
+    as Biology; equal on everything = same rank."""
+    pcb = test_service.tie_break_plan(["Physics", "Chemistry", "Botany", "Zoology"])
+    assert pcb == {"stream": "PCB", "order": ["Biology", "Physics", "Chemistry"]}
+    pcm = test_service.tie_break_plan(["Mathematics", "Physics", "Chemistry"])
+    assert pcm == {"stream": "PCM", "order": ["Maths", "Physics", "Chemistry"]}
+    a = test_service.tie_break_key(300, {"Botany": 50, "Zoology": 60, "Physics": 90,
+                                         "Chemistry": 100}, pcb["order"])
+    b = test_service.tie_break_key(300, {"Botany": 70, "Zoology": 30, "Physics": 95,
+                                         "Chemistry": 105}, pcb["order"])
+    assert a > b  # Biology 110 beats 100 before Physics is looked at
+    c = test_service.tie_break_key(200, {"Mathematics": 80, "Physics": None,
+                                         "Chemistry": 60}, pcm["order"])
+    assert c == (200.0, 80.0, 0.0, 60.0)  # absent in a subject counts as 0

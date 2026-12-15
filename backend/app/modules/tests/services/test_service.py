@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.storage import StorageBackend, safe_filename
 from app.modules.audit.services import audit_service
 from app.modules.batch.repositories import batch_repository
+from app.modules.batch.models.batch_models import Batch
 from app.modules.events.services import event_service
 from app.modules.student.models.student_models import Student, StudentBatchMapping
 from app.modules.academic.models.academic_models import Course, Subject
@@ -1286,6 +1287,53 @@ async def _subject_columns(session: AsyncSession, test) -> tuple[list, dict]:
     return subjects, by_student
 
 
+# ── Rank list tie-breakers + batch display (Feature Spec DOC-20261212 §7) ─────
+
+# Light tints, one per batch, readable with dark text in the UI, PDF and Excel.
+BATCH_COLORS = ["#DBEAFE", "#FDE68A", "#BBF7D0", "#FBCFE8", "#DDD6FE",
+                "#FED7AA", "#A5F3FC", "#E5E7EB"]
+
+_TIE_ORDER = {
+    "PCM": ["Maths", "Physics", "Chemistry"],
+    # "Maths / Chemistry" in the spec: Chemistry first (the PCB third subject),
+    # then Maths for a PCMB student if still tied.
+    "PCB": ["Biology", "Physics", "Chemistry", "Maths"],
+}
+
+
+def _subject_family(name: str) -> str | None:
+    n = (name or "").strip().lower()
+    if n.startswith("math"):
+        return "Maths"
+    if n.startswith("phys"):
+        return "Physics"
+    if n.startswith("chem"):
+        return "Chemistry"
+    if n.startswith(("bio", "botany", "zoology")):
+        return "Biology"  # NEET tests may split Biology into Botany + Zoology
+    return None
+
+
+def tie_break_plan(subject_names: list[str]) -> dict:
+    """Which stream the test is (PCB when it has any Biology subject, else
+    PCM) and the subject order checked when totals are equal — only subjects
+    the test actually has."""
+    families = {f for f in map(_subject_family, subject_names) if f}
+    stream = "PCB" if "Biology" in families else "PCM"
+    return {"stream": stream, "order": [f for f in _TIE_ORDER[stream] if f in families]}
+
+
+def tie_break_key(total: float, subject_marks: dict, order: list[str]) -> tuple:
+    """(total, marks in the 1st tie subject, 2nd, …): higher is better. A
+    family's marks are summed (Botany + Zoology = Biology); absent = 0."""
+    fam: dict[str, float] = {}
+    for name, m in (subject_marks or {}).items():
+        f = _subject_family(name)
+        if f:
+            fam[f] = fam.get(f, 0.0) + float(m or 0)
+    return (float(total or 0), *[fam.get(f, 0.0) for f in order])
+
+
 async def get_ranklist(session: AsyncSession, test_id: uuid.UUID, branch_id: uuid.UUID) -> dict:
     """The rank list (spec Section 3): appeared students highest→lowest with
     tie-aware ranks (same total → same rank, next rank skips the tied positions),
@@ -1323,25 +1371,62 @@ async def get_ranklist(session: AsyncSession, test_id: uuid.UUID, branch_id: uui
         )
         total_marks = ts_total or test.total_marks
 
+    # Each student's batch among the test's batches (§7.2), with a colour (§7.3).
+    batch_ids = await _test_batch_ids(session, test)
+    batch_names = {
+        bid: name for bid, name in (await session.execute(
+            select(Batch.id, Batch.name).where(Batch.id.in_(batch_ids))
+        )).all()
+    } if batch_ids else {}
+    batches = [
+        {"batch_id": bid, "name": batch_names.get(bid, "—"),
+         "color": BATCH_COLORS[i % len(BATCH_COLORS)]}
+        for i, bid in enumerate(batch_ids)
+    ]
+    color_of = {b["batch_id"]: b for b in batches}
+    student_batch: dict[uuid.UUID, uuid.UUID] = {}
+    if student_ids and batch_ids:
+        for sid, bid in (await session.execute(
+            select(StudentBatchMapping.student_id, StudentBatchMapping.batch_id).where(
+                StudentBatchMapping.student_id.in_(student_ids),
+                StudentBatchMapping.batch_id.in_(batch_ids),
+                StudentBatchMapping.is_deleted == False,
+            )
+        )).all():
+            # First of the test's batches wins for a student mapped to several.
+            if sid not in student_batch or batch_ids.index(bid) < batch_ids.index(student_batch[sid]):
+                student_batch[sid] = bid
+
     def _row(m, rank):
         name, prn = students.get(m.student_id, ("Unknown", None))
+        b = color_of.get(student_batch.get(m.student_id))
         return {
             "rank": rank, "student_id": m.student_id, "prn": prn, "name": name,
             "marks_obtained": None if m.is_absent else m.marks_obtained,
             "percentage": None if m.is_absent else m.percentage,
             "absent": m.is_absent,
             "subject_marks": subject_marks.get(m.student_id, {}),
+            "batch_id": b["batch_id"] if b else None,
+            "batch_name": b["name"] if b else None,
+            "batch_color": b["color"] if b else None,
         }
 
-    appeared = sorted(
-        (m for m in marks if not m.is_absent),
-        key=lambda m: m.marks_obtained, reverse=True,
-    )
-    # Tie-aware rank: 1 + (number of students with a strictly higher total), so
-    # equal totals share a rank and the next rank skips the tied positions.
-    totals = [m.marks_obtained for m in appeared]
+    # Rank (§7.1): higher total first; equal totals are separated by the
+    # subject order of the stream (PCM: Maths → Physics → Chemistry; PCB:
+    # Biology → Physics → Chemistry / Maths). Students equal on everything
+    # share a rank and the next rank skips the tied positions.
+    plan = tie_break_plan([sub["subject_name"] for sub in subjects])
+    appeared = [m for m in marks if not m.is_absent]
+    keys = {
+        m.student_id: tie_break_key(m.marks_obtained, subject_marks.get(m.student_id, {}),
+                                    plan["order"])
+        for m in appeared
+    }
+    appeared.sort(key=lambda m: students.get(m.student_id, ("",))[0])
+    appeared.sort(key=lambda m: keys[m.student_id], reverse=True)
+    all_keys = list(keys.values())
     ranked = [
-        _row(m, 1 + sum(1 for t in totals if t > m.marks_obtained))
+        _row(m, 1 + sum(1 for k in all_keys if k > keys[m.student_id]))
         for m in appeared
     ]
     absentees = sorted(
@@ -1368,6 +1453,9 @@ async def get_ranklist(session: AsyncSession, test_id: uuid.UUID, branch_id: uui
         "subjects": subjects,
         "ranked": ranked,
         "absentees": absentees,
+        "batches": batches,
+        "multi_batch": len(batches) > 1,
+        "tie_break": plan,
         "needs_review": needs_review,
     }
 

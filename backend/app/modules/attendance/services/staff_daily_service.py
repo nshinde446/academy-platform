@@ -290,6 +290,12 @@ async def day_register(
 
     intimations = await review.intimations_by_day(
         session, branch_id=branch_id, start=day, end=day)
+    early_leaves = await review.intimations_by_day(
+        session, branch_id=branch_id, start=day, end=day, kind="EARLY_LEAVE")
+    from app.modules.attendance.services import staff_wof_service
+
+    wof = await staff_wof_service.wof_dates(
+        session, branch_id=branch_id, staff=staff, start=day, end=day)
 
     out: list[dict] = []
     for s in staff:
@@ -303,6 +309,8 @@ async def day_register(
                 status = "WO" if shift.is_off else "ABSENT"
         else:
             status = r.day_status
+        if status == "ABSENT" and day in wof.get(s.id, ()):
+            status = staff_wof_service.WOF  # inside the month's WOF allowance (§3)
         out.append({
             "staff_id": s.id,
             "emp_code": s.emp_code,
@@ -333,6 +341,7 @@ async def day_register(
             "fine_decision": fig["fine_decision"] if fig else None,
             "flags": fig["flags"] if fig else [],
             "intimation": _intimation_brief(intimations.get((s.id, day))),
+            "early_leave": _intimation_brief(early_leaves.get((s.id, day))),
         })
     return out
 

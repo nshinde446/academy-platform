@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config.settings import get_settings
 from app.modules.attendance.models.attendance_models import StaffDailyAttendance
-from app.modules.attendance.services import daily_service, staff_daily_service
+from app.modules.attendance.services import daily_service, staff_daily_service, staff_wof_service
 from app.modules.attendance.services import staff_export_service as ex
 from app.modules.attendance.services.staff_daily_service import _parse_hhmm
 from app.modules.attendance.time_utils import get_tz, local_time_on
@@ -143,12 +143,16 @@ def _fmt_t(dt: datetime | None, tz: str) -> str:
     return dt.astimezone(get_tz(tz)).strftime("%H:%M") if dt else "—"
 
 
-def _match(kind: str, row: StaffDailyAttendance | None, staff: Staff, day: date, tz: str) -> bool:
+def _match(kind: str, row: StaffDailyAttendance | None, staff: Staff, day: date, tz: str,
+           wof: frozenset[date] | set[date] = frozenset()) -> bool:
     # Combined Present + Absent: a single report carrying both groups. The two
     # predicates are disjoint, so the row count equals present rows + absent rows
     # and the existing Present-only / Absent-only reports stay unchanged.
     if kind == "present_absent":
-        return _match("present", row, staff, day, tz) or _match("absent", row, staff, day, tz)
+        return (_match("present", row, staff, day, tz)
+                or _match("absent", row, staff, day, tz, wof))
+    if kind == "absent" and day in wof:
+        return False  # an absence inside the month's WOF allowance (DOC-20261212 §3)
     if row is None:
         return kind == "absent" and day.weekday() not in _weekly_off(staff)
     st = row.day_status
@@ -192,7 +196,7 @@ DATEWISE_MAX_DAYS = 62
 
 def _datewise_code(
     row: StaffDailyAttendance | None, staff: Staff, day: date,
-    holidays: frozenset[date] = frozenset(),
+    holidays: frozenset[date] = frozenset(), wof: frozenset[date] | set[date] = frozenset(),
 ) -> str:
     # A declared paid holiday (Payroll Month Setup, e.g. Dusshera) overrides the
     # default Absent/Weekly-Off: the day reads as HL for everyone, except anyone
@@ -201,6 +205,8 @@ def _datewise_code(
         if row is not None and row.day_status in PRESENT_STATUSES:
             return _DATEWISE_STATUS_CODE.get(row.day_status, "P")
         return "HL"
+    if day in wof:
+        return "WOF"
     if row is None:
         return "WO" if day.weekday() in _weekly_off(staff) else "A"
     return _DATEWISE_STATUS_CODE.get(row.day_status, "A")
@@ -261,10 +267,14 @@ async def generate(
 
     dates = _dates_in_range(start, end)
 
+    wof = await staff_wof_service.wof_dates(
+        session, branch_id=branch_id, staff=staff, start=start, end=end)
+
     if kind == "performance":
         holidays = await _declared_holidays(session, branch_id, start, end)
         blocks = []
         for s in staff:
+            s_wof = wof.get(s.id, set())
             cells = []
             present = absent = wo = holiday = work_ot = 0
             for d in dates:
@@ -281,6 +291,10 @@ async def generate(
                         "ot": ex.fmt_minutes(r.ot_minutes) if r else "",
                         "status": "HOLIDAY",
                     })
+                    continue
+                if d in s_wof:
+                    wo += 1
+                    cells.append({"in": "", "out": "", "work": "", "ot": "", "status": "WOF"})
                     continue
                 if r is None:
                     st = "WO" if d.weekday() in _weekly_off(s) else "ABSENT"
@@ -338,7 +352,7 @@ async def generate(
         dept = dept_names.get(s.department_id, "")
         for d in dates:
             r = rows.get((s.id, d))
-            if not _match(kind, r, s, d, tz):
+            if not _match(kind, r, s, d, tz, wof.get(s.id, frozenset())):
                 continue
             is_manual = bool(r and r.source == "MANUAL")
             out_rows.append({
@@ -420,13 +434,15 @@ async def generate_datewise(
     rows_by_key = await _daily_rows(session, branch_id, [s.id for s in staff], start, end)
     dates = _dates_in_range(start, end)
     holidays = await _declared_holidays(session, branch_id, start, end)
+    wof = await staff_wof_service.wof_dates(
+        session, branch_id=branch_id, staff=staff, start=start, end=end)
 
     out_rows: list[dict] = []
     for s in staff:
         cells: list[str] = []
         totals: dict[str, int] = {c: 0 for c in ex.DATEWISE_TOTAL_CODES}
         for d in dates:
-            code = _datewise_code(rows_by_key.get((s.id, d)), s, d, holidays)
+            code = _datewise_code(rows_by_key.get((s.id, d)), s, d, holidays, wof.get(s.id, set()))
             cells.append(code)
             totals[code] = totals.get(code, 0) + 1
         out_rows.append({

@@ -32,7 +32,7 @@ import {
   useUploadResult,
   useUploadSubjectCsv,
 } from "../_hooks/use-test-portal";
-import type { ReviewRow, TestSummary } from "../_schemas/test-portal";
+import type { RankRow, ReviewRow, TestSummary } from "../_schemas/test-portal";
 import { cellColor, columnBounds } from "../_lib/color-scale";
 import { ResolveReviewDialog } from "./resolve-review-dialog";
 import { ResultStats } from "./result-stats";
@@ -51,6 +51,25 @@ interface UploadOutcome {
 // with Physics 25 or Maths 120 shows correctly. Bare label when unknown.
 function withMax(label: string, total: number | null | undefined): string {
   return total == null ? label : `${label} (${total})`;
+}
+
+/** The student's batch as a coloured pill (one colour per batch, §7.3). */
+export function BatchPill({ row }: { row: Pick<RankRow, "batch_name" | "batch_color"> }) {
+  if (!row.batch_name) return null;
+  return (
+    <span
+      className="ml-2 inline-block rounded-full px-2 py-0.5 text-[11px] font-medium"
+      style={{ backgroundColor: row.batch_color ?? undefined, color: "#111827" }}
+    >
+      {row.batch_name}
+    </span>
+  );
+}
+
+/** "Maths, then Physics, then Chemistry (PCM)". */
+export function tieBreakText(tb: { stream: string; order: string[] } | null | undefined): string | null {
+  if (!tb || tb.order.length === 0) return null;
+  return `${tb.order.join(", then ")} (${tb.stream})`;
 }
 
 export function RankList({
@@ -82,6 +101,8 @@ export function RankList({
   // has none, so it keeps the single ZipGrade upload + single Marks column.
   const subjects = rl?.subjects ?? [];
   const perSubject = subjects.length > 0;
+  const multiBatch = !!rl?.multi_batch;
+  const tieText = tieBreakText(rl?.tie_break);
 
   // Per-column colour-scale bounds, computed over appeared students only (the
   // absentees are grouped separately, so they never drag the scale). One for the
@@ -363,6 +384,20 @@ export function RankList({
           </CardContent>
         </Card>
       ) : (
+        <>
+        {(multiBatch || tieText) && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+            {multiBatch && (
+              <span className="flex flex-wrap items-center gap-1">
+                Batches:
+                {rl.batches?.map((b) => (
+                  <BatchPill key={b.batch_id} row={{ batch_name: b.name, batch_color: b.color }} />
+                ))}
+              </span>
+            )}
+            {tieText && <span>Equal totals ranked by {tieText}.</span>}
+          </div>
+        )}
         <div className="rounded-xl border ring-1 ring-foreground/10 overflow-hidden">
           <Table stickyHeader containerClassName="max-h-[65vh]">
             <TableHeader>
@@ -389,7 +424,10 @@ export function RankList({
                   <TableCell className="tabular-nums text-sm text-muted-foreground">
                     {r.prn || "—"}
                   </TableCell>
-                  <TableCell className="font-medium">{r.name}</TableCell>
+                  <TableCell className="font-medium">
+                    {r.name}
+                    {multiBatch && <BatchPill row={r} />}
+                  </TableCell>
                   {subjects.map((s) => {
                     const v = r.subject_marks?.[s.subject_name];
                     return (
@@ -416,7 +454,10 @@ export function RankList({
                   <TableCell className="tabular-nums text-sm text-muted-foreground">
                     {r.prn || "—"}
                   </TableCell>
-                  <TableCell className="font-medium">{r.name}</TableCell>
+                  <TableCell className="font-medium">
+                    {r.name}
+                    {multiBatch && <BatchPill row={r} />}
+                  </TableCell>
                   {subjects.map((s) => (
                     <TableCell key={s.subject_id} className="text-right text-muted-foreground">
                       —
@@ -430,6 +471,7 @@ export function RankList({
             </TableBody>
           </Table>
         </div>
+        </>
       )}
 
       <ConfirmDialog

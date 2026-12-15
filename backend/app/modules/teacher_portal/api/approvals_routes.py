@@ -69,4 +69,4 @@ async def decide(
     return await approvals_service.decide(
         session, branch_id=branch_id, record_type=record_type.upper(),
         record_id=record_id, approver_user_id=current_user["user_id"],
-        action=body.action.upper(), comment=body.comment)
+        action=body.action.upper(), comment=body.comment, deductions=body.deductions)

@@ -272,7 +272,7 @@ def _weekly_off_set(staff: Staff) -> set[int]:
 # day_status -> single-letter portal code (spec §2 Figure 2).
 _STATUS_CODE = {
     "PRESENT": "P", "LATE": "L", "HALF_DAY": "HD",
-    "ABSENT": "A", "WO": "WO", "HOLIDAY": "HL",
+    "ABSENT": "A", "WO": "WO", "WOF": "WOF", "HOLIDAY": "HL",
 }
 
 ATTENDANCE_MAX_RANGE_DAYS = 92
@@ -326,10 +326,14 @@ async def attendance(
     }
     weekly_off = _weekly_off_set(s)
     slabs = await policy.load_slabs(session)
+    from app.modules.attendance.services import staff_wof_service
+
+    wof = (await staff_wof_service.wof_dates(
+        session, branch_id=s.branch_id, staff=[s], start=start, end=end)).get(s.id, set())
 
     out_rows: list[dict] = []
     summary = {"present": 0, "absent": 0, "half": 0, "late": 0,
-               "weekly_off": 0, "holiday": 0, "total_fine": 0.0}
+               "weekly_off": 0, "wof": 0, "holiday": 0, "total_fine": 0.0}
 
     d = start
     while d <= end:
@@ -351,6 +355,8 @@ async def attendance(
             status_raw = "WO"
         else:
             status_raw = "ABSENT"
+        if status_raw == "ABSENT" and d in wof:
+            status_raw = "WOF"  # inside the month's WOF allowance (DOC-20261212 §3)
         code = _STATUS_CODE.get(status_raw, "A")
 
         in_local = _in_local(r, tz)
@@ -392,6 +398,8 @@ async def attendance(
             summary["absent"] += 1
         elif code == "WO":
             summary["weekly_off"] += 1
+        elif code == "WOF":
+            summary["wof"] += 1
         elif code == "HL":
             summary["holiday"] += 1
         if fine:
@@ -430,8 +438,12 @@ async def month_summary(
         )).scalars()
     }
     slabs = await policy.load_slabs(session)
+    from app.modules.attendance.services import staff_wof_service
 
-    present = half = absent = late_count = total_late = 0
+    wof = (await staff_wof_service.wof_dates(
+        session, branch_id=s.branch_id, staff=[s], start=first, end=last)).get(s.id, set())
+
+    present = half = absent = wof_days = late_count = total_late = 0
     total_fine = 0.0
     for i in range(ndays):
         d = date(year, month, i + 1)
@@ -443,6 +455,8 @@ async def month_summary(
             half += 1
         elif st in PRESENT_STATUSES:
             present += 1
+        elif st == "ABSENT" and d in wof:
+            wof_days += 1
         elif st == "ABSENT":
             absent += 1
         in_local = _in_local(r, tz)
@@ -458,6 +472,7 @@ async def month_summary(
     return {
         "year": year, "month": month,
         "present_days": present, "half_days": half, "absent_days": absent,
+        "wof_days": wof_days,
         "late_count": late_count, "total_late_minutes": total_late,
         "total_fine": round(total_fine, 2),
     }

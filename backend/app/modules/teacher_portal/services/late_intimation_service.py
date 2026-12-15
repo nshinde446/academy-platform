@@ -8,13 +8,17 @@ The notice never cancels a fine (spec §4). It is shown against that day in the
 late-fine review, where HR keeps or waives the fine
 (``attendance/services/staff_fine_review_service``).
 
-Rules (defaults taken for the spec's open questions):
-- Only today or a future date, up to ``MAX_DAYS_AHEAD`` ahead.
-- For today: only before punching in, and the expected time must still be ahead.
-- One notice per person per day; submitting again updates it.
-- It can be cancelled until the staff member punches in that day.
+DOC-20261212 §4 made it flexible and added Early Leave:
+
+- Two kinds: ``LATE_ARRIVAL`` (time = expected arrival) and ``EARLY_LEAVE``
+  (time = leaving time). Both need a reason.
+- Today or a future date, up to ``MAX_DAYS_AHEAD`` ahead. For today a reason
+  can be given **at any time during the day** — also after punching in, when
+  the staff member was late and forgot to inform beforehand (flagged "Informed
+  after arrival" to HR). Past days are closed.
+- One notice per person per day per kind; submitting again updates it. It can
+  be edited or cancelled until the day is over.
 - Not on a day already covered by a pending/approved full-day leave.
-Submitting after the shift / first-lecture start is allowed but flagged to HR.
 """
 
 from __future__ import annotations
@@ -40,6 +44,11 @@ MAX_DAYS_AHEAD = 30
 REASON_MIN, REASON_MAX = 3, 300
 UPCOMING_DAYS = 14
 
+LATE_ARRIVAL = "LATE_ARRIVAL"
+EARLY_LEAVE = "EARLY_LEAVE"
+KINDS = (LATE_ARRIVAL, EARLY_LEAVE)
+_NOUN = {LATE_ARRIVAL: "late arrival", EARLY_LEAVE: "early leave"}
+
 
 def _name(s: Staff) -> str:
     return f"{s.first_name} {s.last_name}".strip()
@@ -64,26 +73,40 @@ async def _day_row(
 
 
 async def _live(
-    session: AsyncSession, staff_id: uuid.UUID, day: date
+    session: AsyncSession, staff_id: uuid.UUID, day: date, kind: str = LATE_ARRIVAL,
 ) -> StaffLateIntimation | None:
     return (await session.execute(
         select(StaffLateIntimation).where(
             StaffLateIntimation.staff_id == staff_id,
             StaffLateIntimation.intimation_date == day,
+            StaffLateIntimation.kind == kind,
             StaffLateIntimation.is_deleted == False,  # noqa: E712
         )
     )).scalars().first()
 
 
-def _row(i: StaffLateIntimation, *, punched_in: bool = False, decision: str | None = None,
-         decision_note: str | None = None, today: date | None = None) -> dict:
+def _utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
+
+
+def _row(i: StaffLateIntimation, *, first_in: datetime | None = None,
+         decision: str | None = None, decision_note: str | None = None,
+         today: date | None = None) -> dict:
+    sub = _utc(i.submitted_at)
+    arrived = _utc(first_in)
     return {
         "id": i.id,
+        "kind": i.kind or LATE_ARRIVAL,
         "date": i.intimation_date.isoformat(),
         "expected_arrival": i.expected_arrival,
+        "time": i.expected_arrival,
         "reason": i.reason,
-        "submitted_at": i.submitted_at.isoformat() if i.submitted_at else None,
-        "can_cancel": (not punched_in) and (today is None or i.intimation_date >= today),
+        "submitted_at": sub.isoformat() if sub else None,
+        "informed_after_arrival": bool(
+            (i.kind or LATE_ARRIVAL) == LATE_ARRIVAL and sub and arrived and sub > arrived),
+        "can_cancel": today is None or i.intimation_date >= today,
         "fine_decision": decision,
         "fine_decision_note": decision_note,
     }
@@ -97,8 +120,12 @@ async def submit(
     day: date,
     expected_arrival: str,
     reason: str,
+    kind: str = LATE_ARRIVAL,
     ip: str | None = None,
 ) -> dict:
+    kind = (kind or LATE_ARRIVAL).upper()
+    if kind not in KINDS:
+        raise HTTPException(status_code=422, detail="Unknown notice type.")
     reason = (reason or "").strip()
     if len(reason) < REASON_MIN:
         raise HTTPException(status_code=422, detail="Please enter a reason / remark.")
@@ -106,28 +133,26 @@ async def submit(
         raise HTTPException(status_code=422, detail=f"Reason must be at most {REASON_MAX} characters.")
     hm = parse_hhmm(expected_arrival)
     if hm is None:
-        raise HTTPException(status_code=422, detail="Enter a valid expected arrival time.")
+        raise HTTPException(
+            status_code=422,
+            detail=("Enter a valid leaving time." if kind == EARLY_LEAVE
+                    else "Enter a valid arrival time."))
     hhmm = f"{hm[0]:02d}:{hm[1]:02d}"
 
     s = await leave_service._staff(session, staff_id)
     now = await _now_local(session, s.branch_id)
     today = now.date()
     if day < today:
-        raise HTTPException(status_code=422, detail="You can only inform for today or a future date.")
+        raise HTTPException(
+            status_code=422,
+            detail="A reason can be given only on the day itself — that day is over.")
     if day > today + timedelta(days=MAX_DAYS_AHEAD):
         raise HTTPException(
             status_code=422, detail=f"You can inform at most {MAX_DAYS_AHEAD} days ahead.")
 
-    if day == today:
-        row = await _day_row(session, s, day)
-        if row is not None and row.first_in is not None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="You have already punched in today.",
-            )
-        if hhmm <= now.strftime("%H:%M"):
-            raise HTTPException(
-                status_code=422, detail="The expected arrival time has already passed.")
+    # Late and forgot to inform? The reason can still be given the same day.
+    row = await _day_row(session, s, day) if day == today else None
+    after_arrival = (kind == LATE_ARRIVAL and row is not None and row.first_in is not None)
 
     for lv in await leave_service._own_leaves(session, s):
         if (lv.approval_status in ("pending", "approved") and not lv.half_day
@@ -137,7 +162,7 @@ async def submit(
                 detail="You have a leave request for this date.",
             )
 
-    existing = await _live(session, s.id, day)
+    existing = await _live(session, s.id, day, kind)
     submitted_at = datetime.now(timezone.utc)
     if existing is not None:
         old = {"expected_arrival": existing.expected_arrival, "reason": existing.reason}
@@ -151,7 +176,7 @@ async def submit(
         item = StaffLateIntimation(
             branch_id=s.branch_id, staff_id=s.id, intimation_date=day,
             expected_arrival=hhmm, reason=reason, submitted_at=submitted_at,
-            created_by=user_id,
+            kind=kind, created_by=user_id,
         )
         session.add(item)
         action = "CREATE"
@@ -160,20 +185,27 @@ async def submit(
     await audit_service.log_action(
         session, user_id=user_id, action=action, table_name="staff_late_intimations",
         record_id=item.id, old_values=old,
-        new_values={"date": day.isoformat(), "expected_arrival": hhmm, "reason": reason},
+        new_values={"date": day.isoformat(), "kind": kind, "time": hhmm, "reason": reason},
         ip_address=ip, branch_id=s.branch_id,
     )
 
     when = admin_notify.fmt_day(day, today)
-    verb = "is arriving late" if day == today else "will arrive late"
     updated = " (updated)" if action == "UPDATE" else ""
+    at = admin_notify.fmt_time_12h(hhmm)
+    if kind == EARLY_LEAVE:
+        verb = "is leaving early" if day == today else "will leave early"
+        message = f"Staff {_name(s)} {verb} {when} at {at}{updated}. Reason: {reason}"
+    elif after_arrival:
+        message = (f"Staff {_name(s)} gave a reason for arriving late today"
+                   f"{updated}: {reason}")
+    else:
+        verb = "is arriving late" if day == today else "will arrive late"
+        message = f"Staff {_name(s)} {verb} {when} at {at}{updated}. Reason: {reason}"
     await admin_notify.notify_admins(
         session, branch_id=s.branch_id, record_type=admin_notify.RECORD_LATE_ARRIVAL,
-        record_id=item.id, actor_user_id=user_id,
-        message=(f"Staff {_name(s)} {verb} {when} at "
-                 f"{admin_notify.fmt_time_12h(hhmm)}{updated}. Reason: {reason}"),
+        record_id=item.id, actor_user_id=user_id, message=message,
     )
-    return _row(item, today=today)
+    return _row(item, today=today, first_in=row.first_in if row is not None else None)
 
 
 async def cancel(
@@ -188,13 +220,12 @@ async def cancel(
         )
     )).scalar_one_or_none()
     if item is None or item.staff_id != s.id:
-        raise HTTPException(status_code=404, detail="Late arrival notice not found")
+        raise HTTPException(status_code=404, detail="Notice not found")
     today = (await _now_local(session, s.branch_id)).date()
-    row = await _day_row(session, s, item.intimation_date)
-    if item.intimation_date < today or (row is not None and row.first_in is not None):
+    if item.intimation_date < today:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="This notice can no longer be cancelled — you have already punched in.",
+            detail="This notice can no longer be cancelled — that day is over.",
         )
     item.is_deleted = True
     item.updated_by = user_id
@@ -207,7 +238,8 @@ async def cancel(
     await admin_notify.notify_admins(
         session, branch_id=s.branch_id, record_type=admin_notify.RECORD_LATE_ARRIVAL,
         record_id=item.id, actor_user_id=user_id,
-        message=f"Staff {_name(s)} cancelled their late arrival notice for {when.removeprefix('on ')}.",
+        message=(f"Staff {_name(s)} cancelled their "
+                 f"{_NOUN.get(item.kind, 'late arrival')} notice for {when.removeprefix('on ')}."),
     )
 
 
@@ -235,13 +267,13 @@ async def my_list(session: AsyncSession, *, staff_id: uuid.UUID, past_days: int 
     upcoming, past = [], []
     for i in items:
         r = days.get(i.intimation_date)
-        punched = r is not None and r.first_in is not None
+        late = (i.kind or LATE_ARRIVAL) == LATE_ARRIVAL
         out = _row(
-            i, punched_in=punched, today=today,
-            decision=(r.fine_decision if r is not None else None),
-            decision_note=(r.fine_decision_note if r is not None else None),
+            i, today=today, first_in=r.first_in if r is not None else None,
+            decision=(r.fine_decision if r is not None and late else None),
+            decision_note=(r.fine_decision_note if r is not None and late else None),
         )
-        (upcoming if i.intimation_date >= today and not punched else past).append(out)
+        (upcoming if i.intimation_date >= today else past).append(out)
     upcoming.reverse()  # soonest first
     return {"today": today.isoformat(), "upcoming": upcoming, "past": past}
 
@@ -283,6 +315,7 @@ async def upcoming_for_admin(
     late = [
         {
             "id": i.id, "staff_id": st.id, "name": _name(st), "employee_code": st.emp_code,
+            "kind": i.kind or LATE_ARRIVAL,
             "department": dept, "date": i.intimation_date.isoformat(),
             "expected_arrival": i.expected_arrival, "reason": i.reason,
             "submitted_at": i.submitted_at.isoformat() if i.submitted_at else None,

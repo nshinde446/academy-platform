@@ -13,6 +13,7 @@ import apiClient, { apiErrorMessage } from "@/services/api-client";
 import {
   DECISION_CHIP,
   DECISION_LABEL,
+  KIND_LABEL,
   MAX_DAYS_AHEAD,
   REASON_MAX,
   addDays,
@@ -22,17 +23,24 @@ import {
   validateNotice,
   type LateArrivalNotice,
   type MyLateArrivals,
+  type NoticeKind,
 } from "@/lib/late-arrival";
 
-function nowHHMM(): string {
-  const d = new Date();
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+function noticeKind(n: LateArrivalNotice): NoticeKind {
+  return n.kind ?? "LATE_ARRIVAL";
 }
 
-// Staff portal → Late Arrival (Prior Intimation spec §2). Tell the office in
-// advance that you'll be late: date, expected time and a required reason. The
-// admin is notified straight away. A late fine still applies by the normal
-// rules; HR sees your reason and decides to keep or waive it.
+function noticeTime(n: LateArrivalNotice): string {
+  if (noticeKind(n) === "EARLY_LEAVE") return `leaving ${time12h(n.expected_arrival)}`;
+  if (n.informed_after_arrival) return "reason after arriving";
+  return `by ${time12h(n.expected_arrival)}`;
+}
+
+// Staff portal → Late Arrival / Early Leave (Prior Intimation spec §2,
+// DOC-20261212 §4). Tell the office you'll be late — in advance, or any time
+// during the day if you forgot — or that you are leaving early: date, time and
+// a required reason. The admin is notified straight away. A late fine still
+// applies by the normal rules; HR sees your reason and decides to keep or waive.
 export default function LateArrivalPage() {
   const router = useRouter();
   const toast = useToast();
@@ -42,6 +50,7 @@ export default function LateArrivalPage() {
   const [loading, setLoading] = useState(true);
   const [tick, setTick] = useState(0);
 
+  const [kind, setKind] = useState<NoticeKind>("LATE_ARRIVAL");
   const [date, setDate] = useState(today);
   const [time, setTime] = useState("");
   const [reason, setReason] = useState("");
@@ -66,11 +75,13 @@ export default function LateArrivalPage() {
     };
   }, [tick, router]);
 
-  const existing = data?.upcoming.find((n) => n.date === date) ?? null;
+  const existing =
+    data?.upcoming.find((n) => n.date === date && noticeKind(n) === kind) ?? null;
+  const early = kind === "EARLY_LEAVE";
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
-    const err = validateNotice({ date, time, reason }, today, nowHHMM());
+    const err = validateNotice({ date, time, reason, kind }, today);
     setFormError(err ?? "");
     if (err) return;
     setSubmitting(true);
@@ -79,6 +90,7 @@ export default function LateArrivalPage() {
         date,
         expected_arrival: time,
         reason: reason.trim(),
+        kind,
       });
       toast.success(existing ? "Notice updated" : "Office informed", "The admin has been notified.");
       setTime("");
@@ -108,9 +120,10 @@ export default function LateArrivalPage() {
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold leading-tight">Late Arrival</h1>
+          <h1 className="text-xl font-semibold leading-tight">Late Arrival &amp; Early Leave</h1>
           <p className="text-sm text-muted-foreground">
-            Running late? Let the office know in advance. Need the whole day off?{" "}
+            Running late or leaving early? Let the office know — in advance, or any time
+            during the day if you forgot. Need the whole day off?{" "}
             <Link href="/my-day/leave" className="underline">Apply for leave</Link> instead.
           </p>
         </div>
@@ -120,14 +133,32 @@ export default function LateArrivalPage() {
         <Card>
           <CardContent className="pt-5">
             <form onSubmit={onSubmit} className="flex flex-col gap-4" noValidate>
-              <h2 className="text-sm font-semibold">Inform late arrival</h2>
+              <div role="radiogroup" aria-label="Notice type" className="grid grid-cols-2 gap-1 rounded-md bg-muted p-1">
+                {(["LATE_ARRIVAL", "EARLY_LEAVE"] as const).map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    role="radio"
+                    aria-checked={kind === k}
+                    onClick={() => {
+                      setKind(k);
+                      setFormError("");
+                    }}
+                    className={`rounded px-2 py-1.5 text-sm font-medium transition-colors ${
+                      kind === k ? "bg-background shadow-sm" : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {KIND_LABEL[k]}
+                  </button>
+                ))}
+              </div>
               <div className="flex flex-col gap-2">
                 <Label htmlFor="la_date">Date</Label>
                 <Input id="la_date" type="date" min={today} max={addDays(today, MAX_DAYS_AHEAD)}
                   value={date} onChange={(e) => setDate(e.target.value)} required />
               </div>
               <div className="flex flex-col gap-2">
-                <Label htmlFor="la_time">Expected arrival time</Label>
+                <Label htmlFor="la_time">{early ? "Leaving time" : "Arrival time"}</Label>
                 <Input id="la_time" type="time" value={time}
                   onChange={(e) => setTime(e.target.value)} required />
               </div>
@@ -137,7 +168,7 @@ export default function LateArrivalPage() {
                   id="la_reason"
                   rows={3}
                   className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                  placeholder="e.g. Vehicle breakdown on the way"
+                  placeholder={early ? "e.g. Child unwell, school called" : "e.g. Vehicle breakdown on the way"}
                   maxLength={REASON_MAX}
                   value={reason}
                   onChange={(e) => setReason(e.target.value)}
@@ -149,14 +180,15 @@ export default function LateArrivalPage() {
               </div>
               {existing && (
                 <p className="rounded-md bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
-                  You already informed for this date ({time12h(existing.expected_arrival)}).
+                  You already informed for this date ({noticeTime(existing)}).
                   Submitting again updates it.
                 </p>
               )}
               {formError && <p className="text-sm text-destructive" role="alert">{formError}</p>}
               <p className="text-xs text-muted-foreground">
-                A late fine still applies as per the rules. Your reason is shown to HR,
-                who decide whether to keep or waive it.
+                {early
+                  ? "The office is told when you leave and why."
+                  : "Late and forgot to inform? You can still give the reason today. A late fine still applies as per the rules; HR sees your reason and decides whether to keep or waive it."}
               </p>
               <Button type="submit" disabled={submitting}>
                 {submitting ? "Sending…" : existing ? "Update notice" : "Inform office"}
@@ -171,14 +203,15 @@ export default function LateArrivalPage() {
             {loading ? (
               <p className="text-sm text-muted-foreground">Loading…</p>
             ) : !data || data.upcoming.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No upcoming late arrival notices.</p>
+              <p className="text-sm text-muted-foreground">No notices for today or later.</p>
             ) : (
               data.upcoming.map((n) => (
                 <Card key={n.id}>
                   <CardContent className="flex items-start justify-between gap-3 pt-4">
                     <div className="min-w-0">
                       <div className="text-sm font-medium">
-                        {n.date === today ? "Today" : ddmmyyyy(n.date)} · by {time12h(n.expected_arrival)}
+                        {KIND_LABEL[noticeKind(n)]} · {n.date === today ? "Today" : ddmmyyyy(n.date)} ·{" "}
+                        {noticeTime(n)}
                       </div>
                       <div className="break-words text-xs text-muted-foreground">{n.reason}</div>
                     </div>
@@ -203,7 +236,7 @@ export default function LateArrivalPage() {
                 <CardContent className="flex items-start justify-between gap-3 pt-4">
                   <div className="min-w-0">
                     <div className="text-sm font-medium">
-                      {ddmmyyyy(n.date)} · expected {time12h(n.expected_arrival)}
+                      {KIND_LABEL[noticeKind(n)]} · {ddmmyyyy(n.date)} · {noticeTime(n)}
                     </div>
                     <div className="break-words text-xs text-muted-foreground">
                       {n.reason}
@@ -226,7 +259,7 @@ export default function LateArrivalPage() {
         open={!!toCancel}
         onOpenChange={(o) => !o && setToCancel(null)}
         title="Cancel this notice?"
-        description="The office will be told that you cancelled your late arrival notice."
+        description="The office will be told that you cancelled this notice."
         confirmLabel="Cancel notice"
         onConfirm={confirmCancel}
       />

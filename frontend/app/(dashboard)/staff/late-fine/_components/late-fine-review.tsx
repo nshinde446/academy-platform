@@ -29,6 +29,8 @@ export interface ReviewIntimation {
   submitted_at: string | null;
   informed_after_start: boolean;
   arrived_after_expected: boolean;
+  /** Reason given after punching in (DOC-20261212 §4: allowed the same day). */
+  informed_after_arrival?: boolean;
 }
 
 export interface ReviewRow {
@@ -221,11 +223,17 @@ export function LateFineReview({ branchId }: { branchId: string | undefined }) {
                     {r.intimation ? (
                       <>
                         <div className="break-words">{r.intimation.reason}</div>
-                        <div className="text-muted-foreground">
-                          Expected {time12h(r.intimation.expected_arrival)}
-                        </div>
+                        {!r.intimation.informed_after_arrival && (
+                          <div className="text-muted-foreground">
+                            Expected {time12h(r.intimation.expected_arrival)}
+                          </div>
+                        )}
                         <div className="mt-1 flex flex-wrap gap-1">
-                          {r.intimation.informed_after_start && (
+                          {r.intimation.informed_after_arrival ? (
+                            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-800 dark:text-amber-200">
+                              Informed after arrival
+                            </span>
+                          ) : r.intimation.informed_after_start && (
                             <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-800 dark:text-amber-200">
                               Informed after start
                             </span>

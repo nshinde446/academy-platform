@@ -32,6 +32,7 @@ interface AttendanceData {
     half: number;
     late: number;
     weekly_off: number;
+    wof?: number;
     holiday: number;
     total_fine: number;
   };
@@ -42,13 +43,15 @@ const MONTHS = [
   "July", "August", "September", "October", "November", "December",
 ];
 
-// Status code → label + colour (P/A/L/HD/WO/HL).
+// Status code → label + colour (P/A/L/HD/WO/WOF/HL). WOF = an absence inside
+// the month's weekly-off allowance (Total − Required days, DOC-20261212 §3).
 const CODE: Record<string, { label: string; cls: string }> = {
   P: { label: "Present", cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" },
   L: { label: "Late", cls: "bg-amber-500/15 text-amber-700 dark:text-amber-300" },
   HD: { label: "Half Day", cls: "bg-sky-500/15 text-sky-700 dark:text-sky-300" },
   A: { label: "Absent", cls: "bg-red-500/15 text-red-700 dark:text-red-300" },
   WO: { label: "Weekly Off", cls: "bg-muted text-muted-foreground" },
+  WOF: { label: "WOF", cls: "bg-slate-500/15 text-slate-700 dark:text-slate-300" },
   HL: { label: "Holiday", cls: "bg-violet-500/15 text-violet-700 dark:text-violet-300" },
 };
 
@@ -121,7 +124,7 @@ export default function PortalAttendancePage() {
         { label: "Absent", value: summary.absent },
         { label: "Half days", value: summary.half },
         { label: "Late", value: summary.late },
-        { label: "Weekly offs", value: summary.weekly_off },
+        { label: "Weekly offs", value: summary.weekly_off + (summary.wof ?? 0) },
         { label: "Holidays", value: summary.holiday },
         { label: "Total fine", value: `₹${summary.total_fine}` },
       ]

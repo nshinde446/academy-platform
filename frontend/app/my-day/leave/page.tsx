@@ -34,6 +34,19 @@ interface TypeBalance {
   available: number | null;
 }
 
+/** This month's WOF allowance for WOF/LEAVE (DOC-20261212 §2/§3). */
+interface WofMonth {
+  year: number;
+  month: number;
+  set_up: boolean;
+  days_in_month: number;
+  required_days: number | null;
+  allowance: number | null;
+  used: number;
+  planned: number;
+  left: number | null;
+}
+
 interface Wof {
   opening: number;
   opening_as_of: string;
@@ -47,6 +60,7 @@ const TYPE_LABEL: Record<string, string> = {
   sick: "Sick",
   paid: "Paid / Earned",
   lwp: "Leave Without Pay",
+  wof: "WOF/LEAVE",
 };
 
 const STATUS_CHIP: Record<Status, string> = {
@@ -77,6 +91,7 @@ export default function PortalLeavePage() {
   const [balance, setBalance] = useState<TypeBalance[]>([]);
   const [leaves, setLeaves] = useState<Leave[]>([]);
   const [wof, setWof] = useState<Wof | null>(null);
+  const [wofMonth, setWofMonth] = useState<WofMonth | null>(null);
   const [loading, setLoading] = useState(true);
 
   // apply form
@@ -99,7 +114,9 @@ export default function PortalLeavePage() {
     (async () => {
       try {
         const [bal, list, wofRes] = await Promise.all([
-          apiClient.get<{ types: TypeBalance[] }>("/api/v1/me/leave-balance", { params: { year: fYear } }),
+          apiClient.get<{ types: TypeBalance[]; wof_month?: WofMonth }>("/api/v1/me/leave-balance", {
+            params: { year: fYear },
+          }),
           apiClient.get<Leave[]>("/api/v1/me/leaves", {
             params: { year: fYear, status: fStatus || undefined },
           }),
@@ -109,6 +126,7 @@ export default function PortalLeavePage() {
         ]);
         if (on) {
           setBalance(bal.data.types);
+          setWofMonth(bal.data.wof_month ?? null);
           setLeaves(list.data);
           setWof(wofRes.data);
         }
@@ -180,15 +198,31 @@ export default function PortalLeavePage() {
           </p>
         </div>
 
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
           {balance.map((b) => {
             const isLwp = b.leave_type === "lwp";
-            const notSet = !isLwp && b.quota === null;
+            const isWof = b.leave_type === "wof";
+            const notSet = !isLwp && !isWof && b.quota === null;
             return (
               <Card key={b.leave_type}>
                 <CardContent className="pt-4">
                   <div className="text-sm font-semibold">{TYPE_LABEL[b.leave_type] ?? b.leave_type}</div>
-                  {isLwp ? (
+                  {isWof ? (
+                    wofMonth?.set_up && wofMonth.left !== null ? (
+                      <>
+                        <div className="mt-1 text-2xl font-bold">{wofMonth.left}</div>
+                        <div className="text-xs text-muted-foreground">
+                          WOF left this month · {wofMonth.allowance} allowed ({wofMonth.days_in_month} −{" "}
+                          {wofMonth.required_days}) · Used {wofMonth.used} · Planned {wofMonth.planned}
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="mt-1 text-lg font-semibold text-muted-foreground">Not set</div>
+                        <div className="text-xs text-muted-foreground">This month’s days are not set up yet.</div>
+                      </>
+                    )
+                  ) : isLwp ? (
                     <>
                       <div className="mt-1 text-lg font-bold">Unlimited</div>
                       <div className="text-xs text-muted-foreground">No quota · unpaid</div>

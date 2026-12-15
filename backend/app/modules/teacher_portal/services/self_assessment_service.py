@@ -1,9 +1,14 @@
 """Teacher Star-System daily self-assessment (Weekend & Star-System SRD §5.2).
 
 The teacher opens the form for a date, picks a dropdown value for each item (the
-only free-text field is Miscellaneous), gives a 1–5 star rating to each of the
-four main categories, and Saves Draft or Submits. The Final Total Star is the
-sum of the four category stars (max 20), recomputed server-side (SA-05).
+only free-text field is Miscellaneous), and Saves Draft or Submits.
+
+DOC-20261212 §6: Stars are awarded **automatically** — each item is worth a set
+number of stars per unit (``star_rules``); the Final Total Star is earned stars
+plus deductions, computed on the server. Teachers no longer rate categories.
+System-detected deductions (late entry, off / short lecture, no punch,
+informed / uninformed leave) are filled in by the server and can't be changed by
+the teacher; conduct deductions are set by the approver when deciding.
 
 One assessment per teacher per date (SA-06). Submitted forms are read-only until
 the approver rejects them (5.2.2 edit-lock). All access is own-only (BR-05);
@@ -27,7 +32,9 @@ from app.modules.teacher_portal.models.workflow_models import (
     SelfAssessmentStar,
 )
 from app.modules.teacher_portal.schemas.portal_schemas import SelfAssessmentWrite
-from app.modules.teacher_portal.services import assessment_catalog, workflow_common as wf
+from app.modules.staff.models.staff_models import Staff
+from app.modules.teacher_portal.services import assessment_catalog, star_rules
+from app.modules.teacher_portal.services import workflow_common as wf
 
 _EDITABLE = ("DRAFT", "REJECTED")
 
@@ -57,31 +64,60 @@ async def _catalog(
     return cats, by_cat
 
 
-async def form_definition(session: AsyncSession, *, staff_id: uuid.UUID) -> dict:
+async def _staff(session: AsyncSession, staff_id: uuid.UUID) -> Staff | None:
+    return (await session.execute(
+        select(Staff).where(Staff.id == staff_id, Staff.is_deleted == False)  # noqa: E712
+    )).scalar_one_or_none()
+
+
+async def system_values(
+    session: AsyncSession, *, staff_id: uuid.UUID, on: date,
+    by_cat: dict[uuid.UUID, list[AssessmentItemMaster]],
+) -> dict[uuid.UUID, str]:
+    """{item_id: value} for every system-detected deduction item on ``on``."""
+    s = await _staff(session, staff_id)
+    if s is None:
+        return {}
+    found = await star_rules.detect(session, staff=s, day=on)
+    return {
+        it.id: star_rules.value_for(it, found.get(it.auto_key, 0))
+        for items in by_cat.values() for it in items
+        if it.auto_key in assessment_catalog.SYSTEM_KEYS
+    }
+
+
+async def form_definition(
+    session: AsyncSession, *, staff_id: uuid.UUID, on: date | None = None,
+) -> dict:
     """The form structure the teacher fills (SA-01/SA-03): categories, their
-    items with dropdown options, and which categories are star-rated."""
+    items with dropdown options and star values, who fills each item, and —
+    for a date — the deductions the system already detected."""
     branch_id = await wf.resolve_branch_id(session, staff_id)
     cats, by_cat = await _catalog(session, branch_id)
+    auto = await system_values(session, staff_id=staff_id, on=on, by_cat=by_cat) if on else {}
     return {
         "categories": [
             {
                 "id": c.id,
                 "name": c.name,
                 "is_deduction": c.is_deduction,
-                "rated": not c.is_deduction,
+                "rated": False,  # stars are automatic now (DOC-20261212 §6)
                 "items": [
                     {
                         "id": it.id,
                         "name": it.item_name,
                         "input_type": it.input_type,
                         "options": it.options,
+                        "star_value": float(it.star_value) if it.star_value is not None else 0.0,
+                        "filled_by": star_rules.source_of(it),
                     }
                     for it in by_cat.get(c.id, [])
                 ],
             }
             for c in cats
         ],
-        "max_total_star": assessment_catalog.MAX_FINAL_STAR,
+        "auto_values": {str(k): v for k, v in auto.items()},
+        "max_total_star": None,
     }
 
 
@@ -103,7 +139,8 @@ async def _serialize(session: AsyncSession, a: SelfAssessment, *, with_history=T
         "assess_date": a.assess_date,
         "status": a.status_code,
         "final_total_star": float(a.final_total_star),
-        "max_total_star": assessment_catalog.MAX_FINAL_STAR,
+        "max_total_star": None,
+        "star_breakdown": a.star_breakdown,
         "miscellaneous_text": a.miscellaneous_text,
         "approver_id": a.approver_id,
         "submitted_at": a.submitted_at,
@@ -118,47 +155,83 @@ async def _serialize(session: AsyncSession, a: SelfAssessment, *, with_history=T
     return out
 
 
-def _validate_and_total(
-    *,
-    cats: list[AssessmentCategory],
-    by_cat: dict[uuid.UUID, list[AssessmentItemMaster]],
-    data: SelfAssessmentWrite,
-    submit: bool,
-) -> float:
-    """Validate item values + stars against the catalog and return the final total.
-
-    Item values must be one of the item's options. Stars (1–5) are required for
-    every rated category when submitting (SA-04); drafts may be partial."""
+def _validate_items(
+    *, by_cat: dict[uuid.UUID, list[AssessmentItemMaster]], data: SelfAssessmentWrite,
+) -> dict[uuid.UUID, str]:
+    """The teacher's own values (SA-02): each must be one of the item's options.
+    Values sent for system / approver items are ignored — the server owns them."""
     valid_items = {it.id: it for items in by_cat.values() for it in items}
+    out: dict[uuid.UUID, str] = {}
     for row in data.items:
         it = valid_items.get(row.item_master_id)
         if it is None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Unknown assessment item {row.item_master_id}.")
+        if star_rules.source_of(it) != "TEACHER":
+            continue
         if row.selected_value not in (it.options or []):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"'{row.selected_value}' is not a valid option for {it.item_name}.")
+        out[it.id] = row.selected_value
+    return out
 
-    rated_ids = {c.id for c in cats if not c.is_deduction}
-    star_map: dict[uuid.UUID, int] = {}
-    for sr in data.stars:
-        if sr.category_id not in rated_ids:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Stars can only be given to the four main categories.")
-        if not (1 <= sr.stars <= 5):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Each star rating must be between 1 and 5.")
-        star_map[sr.category_id] = sr.stars
 
-    if submit and set(star_map) != rated_ids:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Rate all four main categories before submitting.")
-    return float(sum(star_map.values()))
+async def _current_values(session: AsyncSession, a: SelfAssessment) -> dict[uuid.UUID, str]:
+    return {
+        i.item_master_id: i.selected_value
+        for i in (await session.execute(
+            select(SelfAssessmentItem).where(
+                SelfAssessmentItem.self_assessment_id == a.id,
+                SelfAssessmentItem.is_deleted == False,  # noqa: E712
+            )
+        )).scalars().all()
+    }
+
+
+async def score(
+    session: AsyncSession, *, a: SelfAssessment, teacher_values: dict[uuid.UUID, str] | None = None,
+    approver_values: dict[uuid.UUID, str] | None = None, user_id: uuid.UUID | None = None,
+) -> dict:
+    """(Re)compute an assessment: teacher values (given, else the saved ones),
+    fresh system deductions, approver deductions (given, else the saved ones).
+    Writes the item rows + total + breakdown. Returns the breakdown."""
+    _, by_cat = await _catalog(session, a.branch_id)
+    items = [it for its in by_cat.values() for it in its]
+    saved = await _current_values(session, a) if a.id else {}
+    src = {it.id: star_rules.source_of(it) for it in items}
+
+    values: dict[uuid.UUID, str] = {}
+    for it in items:
+        if src[it.id] == "TEACHER":
+            v = (teacher_values if teacher_values is not None else saved).get(it.id)
+        elif src[it.id] == "APPROVER":
+            v = (approver_values or {}).get(it.id, saved.get(it.id))
+        else:
+            v = None
+        if v is not None:
+            values[it.id] = v
+    values.update(await system_values(session, staff_id=a.staff_id, on=a.assess_date,
+                                      by_cat=by_cat))
+
+    breakdown = star_rules.total(items, values)
+    a.final_total_star = breakdown["total"]
+    a.star_breakdown = breakdown
+    for row in (await session.execute(
+        select(SelfAssessmentItem).where(
+            SelfAssessmentItem.self_assessment_id == a.id,
+            SelfAssessmentItem.is_deleted == False,  # noqa: E712
+        )
+    )).scalars().all():
+        row.is_deleted = True
+        row.updated_by = user_id
+    for item_id, v in values.items():
+        session.add(SelfAssessmentItem(
+            branch_id=a.branch_id, self_assessment_id=a.id,
+            item_master_id=item_id, selected_value=v, created_by=user_id))
+    await session.flush()
+    return breakdown
 
 
 async def save(
@@ -172,8 +245,8 @@ async def save(
     """Create or update the assessment for a date (upsert by date). Blocks when a
     submitted/decided form already exists for the date (SA-06 + edit-lock)."""
     branch_id = await wf.resolve_branch_id(session, staff_id)
-    cats, by_cat = await _catalog(session, branch_id)
-    total = _validate_and_total(cats=cats, by_cat=by_cat, data=data, submit=submit)
+    _, by_cat = await _catalog(session, branch_id)
+    teacher_values = _validate_items(by_cat=by_cat, data=data)
 
     existing = (await session.execute(
         select(SelfAssessment).where(
@@ -194,48 +267,18 @@ async def save(
         branch_id=branch_id, staff_id=staff_id, assess_date=data.assess_date,
         status_code="DRAFT", created_by=user_id)
     a.miscellaneous_text = (data.miscellaneous_text or None)
-    a.final_total_star = total
     a.updated_by = user_id
     if existing is None:
         session.add(a)
     await session.flush()
 
-    await _replace_rows(session, a=a, branch_id=branch_id, data=data, user_id=user_id)
+    await score(session, a=a, teacher_values=teacher_values, user_id=user_id)
 
     if submit:
         await _do_submit(session, a=a, branch_id=branch_id,
                          chosen_approver_id=data.approver_id, user_id=user_id)
     await session.flush()
     return await _serialize(session, a)
-
-
-async def _replace_rows(
-    session: AsyncSession,
-    *,
-    a: SelfAssessment,
-    branch_id: uuid.UUID,
-    data: SelfAssessmentWrite,
-    user_id: uuid.UUID,
-) -> None:
-    for tbl in (SelfAssessmentItem, SelfAssessmentStar):
-        for row in (await session.execute(
-            select(tbl).where(
-                tbl.self_assessment_id == a.id,
-                tbl.is_deleted == False,  # noqa: E712
-            )
-        )).scalars().all():
-            row.is_deleted = True
-            row.updated_by = user_id
-    for row in data.items:
-        session.add(SelfAssessmentItem(
-            branch_id=branch_id, self_assessment_id=a.id,
-            item_master_id=row.item_master_id, selected_value=row.selected_value,
-            created_by=user_id))
-    for sr in data.stars:
-        session.add(SelfAssessmentStar(
-            branch_id=branch_id, self_assessment_id=a.id,
-            category_id=sr.category_id, stars=sr.stars, created_by=user_id))
-    await session.flush()
 
 
 async def _do_submit(
@@ -285,21 +328,7 @@ async def submit_existing(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"A {a.status_code} assessment can't be submitted.")
     branch_id = a.branch_id
-    cats, _ = await _catalog(session, branch_id)
-    rated_ids = {c.id for c in cats if not c.is_deduction}
-    have = {
-        s.category_id
-        for s in (await session.execute(
-            select(SelfAssessmentStar).where(
-                SelfAssessmentStar.self_assessment_id == a.id,
-                SelfAssessmentStar.is_deleted == False,  # noqa: E712
-            )
-        )).scalars().all()
-    }
-    if rated_ids - have:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Rate all four main categories before submitting.")
+    await score(session, a=a, user_id=user_id)  # fresh system deductions
     await _do_submit(session, a=a, branch_id=branch_id,
                      chosen_approver_id=approver_id, user_id=user_id)
     return await _serialize(session, a)

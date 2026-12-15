@@ -13,6 +13,8 @@ export function notificationHref(n: { record_type: string | null; record_id: str
       return "/leave-requests";
     case "fine_decision":
       return "/my-day/attendance";
+    case "first_lecture":
+      return "/attendance";
     case "matrix":
       return n.record_id ? `/performance/matrix/${n.record_id}` : "/performance/matrix";
     default:

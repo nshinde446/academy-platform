@@ -9,6 +9,7 @@ import { ddmmyyyy, time12h } from "@/lib/late-arrival";
 
 export interface UpcomingLateArrival {
   id: string;
+  kind?: "LATE_ARRIVAL" | "EARLY_LEAVE";
   staff_id: string;
   name: string;
   employee_code: string | null;
@@ -47,7 +48,14 @@ const LEAVE_TYPE: Record<string, string> = {
   sick: "Sick",
   paid: "Paid",
   lwp: "LWP",
+  wof: "WOF/LEAVE",
 };
+
+/** What the right-hand time column says for a notice. */
+export function noticeWhen(a: UpcomingLateArrival): string {
+  if (a.kind === "EARLY_LEAVE") return `Leaving ${time12h(a.expected_arrival)}`;
+  return a.arrived ? "Arrived" : `by ${time12h(a.expected_arrival)}`;
+}
 
 export function useUpcomingAbsences(branchId: string | undefined, enabled = true) {
   return useQuery<UpcomingAbsences>({
@@ -91,7 +99,7 @@ export function UpcomingAbsencesSection({ branchId }: { branchId: string | undef
         <Card>
           <CardContent className="flex flex-col gap-2">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">Late arrivals</h3>
+              <h3 className="text-sm font-semibold">Late arrivals &amp; early leaves</h3>
               <span className="text-xs text-muted-foreground">
                 {data ? data.late_arrivals.length : "…"}
               </span>
@@ -101,7 +109,7 @@ export function UpcomingAbsencesSection({ branchId }: { branchId: string | undef
             ) : q.isError ? (
               <p className="text-sm text-destructive">Could not load late arrivals.</p>
             ) : !data || data.late_arrivals.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No one has informed a late arrival.</p>
+              <p className="text-sm text-muted-foreground">No one has informed a late arrival or early leave.</p>
             ) : (
               <ul className="flex flex-col divide-y">
                 {data.late_arrivals.map((a) => (
@@ -113,13 +121,14 @@ export function UpcomingAbsencesSection({ branchId }: { branchId: string | undef
                           {[a.employee_code, a.department].filter(Boolean).join(" · ")}
                         </span>
                       </div>
-                      <div className="break-words text-xs text-muted-foreground">{a.reason}</div>
+                      <div className="break-words text-xs text-muted-foreground">
+                        {a.kind === "EARLY_LEAVE" ? "Early leave · " : ""}
+                        {a.reason}
+                      </div>
                     </div>
                     <div className="shrink-0 text-right">
                       <div className="text-xs font-medium">{dayLabel(a.date, data.today)}</div>
-                      <div className="text-xs text-muted-foreground">
-                        {a.arrived ? "Arrived" : `by ${time12h(a.expected_arrival)}`}
-                      </div>
+                      <div className="text-xs text-muted-foreground">{noticeWhen(a)}</div>
                     </div>
                   </li>
                 ))}

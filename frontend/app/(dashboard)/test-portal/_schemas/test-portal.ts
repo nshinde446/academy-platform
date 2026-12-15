@@ -89,6 +89,16 @@ export interface RankRow {
   absent: boolean;
   // Per-subject marks keyed by subject name (null = absent for that subject).
   subject_marks: Record<string, number | null>;
+  // The student's batch among the test's batches + its colour (DOC-20261212 §7.2/§7.3).
+  batch_id?: string | null;
+  batch_name?: string | null;
+  batch_color?: string | null;
+}
+
+export interface RankBatch {
+  batch_id: string;
+  name: string;
+  color: string;
 }
 
 export interface SubjectColumn {
@@ -118,6 +128,11 @@ export interface RankList {
   ranked: RankRow[];
   absentees: RankRow[];
   needs_review: ReviewRow[];
+  batches?: RankBatch[];
+  /** One test for several batches → show each student's batch (§7.2). */
+  multi_batch?: boolean;
+  /** Equal totals are ranked by these subjects in order (§7.1). */
+  tie_break?: { stream: string; order: string[] } | null;
 }
 
 // OMR layouts the academy prints (ZipGrade sheet types).

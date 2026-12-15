@@ -131,10 +131,12 @@ def ranklist_xlsx(*, brand: str, ranklist: dict) -> bytes:
     # Per-subject columns sit between Student Name and Total (per-subject flow);
     # an OMR test (no subjects) keeps the single "Marks" column. No "%" column.
     marks_label = "Total" if subjects else "Marks"
+    multi = bool(ranklist.get("multi_batch"))
     headers = [
         "Rank",
         "PRN",
         "Student Name",
+        *(["Batch"] if multi else []),
         *[_header(s["subject_name"], s.get("total_marks")) for s in subjects],
         _header(marks_label, total),
     ]
@@ -151,13 +153,23 @@ def ranklist_xlsx(*, brand: str, ranklist: dict) -> bytes:
         if rgb is not None:
             cell.fill = PatternFill("solid", fgColor=_hex(rgb))
 
+    def _batch(r: int, row: dict) -> int:
+        """Write the Batch cell (multi-batch tests) in its batch colour; return
+        the next column."""
+        if not multi:
+            return 4
+        cell = ws.cell(row=r, column=4, value=row.get("batch_name") or "—")
+        if row.get("batch_color"):
+            cell.fill = PatternFill("solid", fgColor=row["batch_color"].lstrip("#"))
+        return 5
+
     r = head
     for row in ranklist["ranked"]:
         r += 1
         ws.cell(row=r, column=1, value=row["rank"])
         ws.cell(row=r, column=2, value=row.get("prn") or "")
         ws.cell(row=r, column=3, value=row["name"])
-        col = 4
+        col = _batch(r, row)
         for name in _subject_names(ranklist):
             v = row.get("subject_marks", {}).get(name)
             cell = ws.cell(row=r, column=col, value=_fmt_cell(v))
@@ -170,7 +182,7 @@ def ranklist_xlsx(*, brand: str, ranklist: dict) -> bytes:
         ws.cell(row=r, column=1, value="—")
         ws.cell(row=r, column=2, value=row.get("prn") or "")
         ws.cell(row=r, column=3, value=row["name"])
-        col = 4
+        col = _batch(r, row)
         for _name in _subject_names(ranklist):
             ws.cell(row=r, column=col, value="—")
             col += 1
@@ -178,6 +190,11 @@ def ranklist_xlsx(*, brand: str, ranklist: dict) -> bytes:
 
     ws.column_dimensions["B"].width = 14
     ws.column_dimensions["C"].width = 26
+    if multi:
+        ws.column_dimensions["D"].width = 18
+    tie = _tie_note(ranklist)
+    if tie:
+        ws.cell(row=r + 2, column=1, value=tie)
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -199,6 +216,24 @@ td.c { text-align:center; }
 .absent td { color:#c0392b; font-weight:700; }
 .credit { text-align:right; color:#888; font-size:8pt; font-style:italic; margin-top:8px; }
 """
+
+
+def _tie_note(ranklist: dict) -> str:
+    """"Equal totals: ranked by Maths, then Physics, then Chemistry (PCM)"."""
+    plan = ranklist.get("tie_break") or {}
+    order = plan.get("order") or []
+    if not order:
+        return ""
+    return (f"Equal totals: ranked by {', then '.join(order)} "
+            f"({plan.get('stream', '')}).")
+
+
+def _batch_td(ranklist: dict, row: dict) -> str:
+    if not ranklist.get("multi_batch"):
+        return ""
+    color = row.get("batch_color")
+    style = f" style='background:{_esc(color)}'" if color else ""
+    return f"<td{style}>{_esc(row.get('batch_name') or '—')}</td>"
 
 
 def _cell_style(column_key: str, value: float | None, bounds: dict) -> str:
@@ -225,7 +260,8 @@ def ranklist_html(*, brand: str, ranklist: dict) -> str:
         f"Ranked {len(ranklist['ranked'])} · Absent {len(ranklist['absentees'])}"
         f" · Total marks {total:g}</p>",
         "<table><tr><th>Rank</th><th>PRN</th><th>Student Name</th>"
-        f"{subject_ths}<th class='c'>{_esc(_header(marks_label, total))}</th></tr>",
+        + ("<th>Batch</th>" if ranklist.get("multi_batch") else "")
+        + f"{subject_ths}<th class='c'>{_esc(_header(marks_label, total))}</th></tr>",
     ]
     for row in ranklist["ranked"]:
         if row["percentage"] is None:
@@ -239,6 +275,7 @@ def ranklist_html(*, brand: str, ranklist: dict) -> str:
             f"<tr><td class='c'>{row['rank']}</td>"
             f"<td>{_esc(row.get('prn') or '—')}</td>"
             f"<td>{_esc(row['name'])}</td>"
+            f"{_batch_td(ranklist, row)}"
             f"{subj_tds}"
             f"<td class='c'{_cell_style('__total__', row['marks_obtained'], bounds)}>"
             f"{_esc(_fmt_marks(row['marks_obtained'], total))}</td></tr>"
@@ -249,10 +286,14 @@ def ranklist_html(*, brand: str, ranklist: dict) -> str:
             f"<tr class='absent'><td class='c'>—</td>"
             f"<td>{_esc(row.get('prn') or '—')}</td>"
             f"<td>{_esc(row['name'])}</td>"
+            f"{_batch_td(ranklist, row)}"
             f"{subj_tds}"
             f"<td class='c'>ABSENT</td></tr>"
         )
     body.append("</table>")
+    tie = _tie_note(ranklist)
+    if tie:
+        body.append(f"<p class='sub'>{_esc(tie)}</p>")
     body.append("<div class='credit'>Powered by EduPulse Technologies</div>")
     return (
         f"<!DOCTYPE html><html><head><meta charset='utf-8'>"

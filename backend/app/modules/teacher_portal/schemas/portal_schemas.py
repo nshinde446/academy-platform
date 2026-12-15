@@ -79,6 +79,7 @@ class MonthSummary(BaseModel):
     present_days: int
     half_days: int
     absent_days: int
+    wof_days: int = 0  # absences inside the month's WOF allowance (DOC-20261212 §3)
     late_count: int
     total_late_minutes: int
     total_fine: float
@@ -105,8 +106,17 @@ class LateArrivalSubmit(BaseModel):
     required reason."""
 
     date: date
-    expected_arrival: str
+    expected_arrival: str  # the time: arrival (LATE_ARRIVAL) or leaving (EARLY_LEAVE)
     reason: str
+    kind: str = "LATE_ARRIVAL"  # LATE_ARRIVAL | EARLY_LEAVE (DOC-20261212 §4)
+
+
+class FirstLectureSet(BaseModel):
+    """A teacher's own First Lecture Time for one day (DOC-20261212 §5)."""
+
+    date: date
+    first_lecture_time: str  # HH:MM
+    reason: str | None = None
 
 
 class FineDecision(BaseModel):
@@ -213,6 +223,9 @@ class ApprovalDecision(BaseModel):
 
     action: str  # APPROVE | REJECT | MARK_ABSENT
     comment: str
+    # Self-assessment only, on APPROVE: conduct deductions the approver sets
+    # (DOC-20261212 §6.6) — {item_id: option value}.
+    deductions: dict[uuid.UUID, str] | None = None
 
 
 # ── Teacher Star System: daily self-assessment (SRD §5.2) ────────────────────
