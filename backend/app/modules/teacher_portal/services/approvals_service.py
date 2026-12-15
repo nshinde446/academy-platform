@@ -128,7 +128,7 @@ async def inbox(
                 "date": a.assess_date,
                 "status": a.status_code,
                 "submitted_at": a.submitted_at,
-                "summary": f"{float(a.final_total_star):g} / 20 stars",
+                "summary": f"{float(a.final_total_star):g} stars",
             })
 
     out.sort(key=lambda r: (r["submitted_at"] or datetime.min.replace(tzinfo=timezone.utc)))
@@ -229,8 +229,21 @@ async def _self_assessment_detail(
         )).scalars().all()
     }
     info = (await _teacher_display(session, [a.staff_id])).get(a.staff_id, {})
+    from app.modules.teacher_portal.services import self_assessment_service as sa
+    from app.modules.teacher_portal.services import star_rules
+
+    _, by_cat = await sa._catalog(session, branch_id)
+    saved = {i.item_master_id: i.selected_value for i in items}
+    approver_items = [
+        {"id": it.id, "name": it.item_name, "options": it.options,
+         "star_value": float(it.star_value or 0), "value": saved.get(it.id)}
+        for its in by_cat.values() for it in its
+        if star_rules.source_of(it) == "APPROVER"
+    ]
     return {
         "record_type": wf.RECORD_SELF_ASSESSMENT,
+        "star_breakdown": a.star_breakdown,
+        "approver_items": approver_items,
         "record_id": a.id,
         "teacher_staff_id": a.staff_id,
         "teacher_name": info.get("name"),
@@ -280,8 +293,12 @@ async def decide(
     approver_user_id: uuid.UUID,
     action: str,
     comment: str,
+    deductions: dict[uuid.UUID, str] | None = None,
 ) -> dict:
-    """Approve / Reject / Mark ABSENT with a mandatory comment (AP03–AP09)."""
+    """Approve / Reject / Mark ABSENT with a mandatory comment (AP03–AP09).
+
+    Approving a self-assessment also takes the approver's conduct deductions
+    (DOC-20261212 §6.6) and re-scores it with fresh system deductions."""
     if action not in _ACTION_TO_STATUS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -345,6 +362,22 @@ async def decide(
         rec.approved_at = now
         rec.approval_note = comment
     else:
+        if new_status == "APPROVED":
+            from app.modules.teacher_portal.services import self_assessment_service as sa
+            from app.modules.teacher_portal.services import star_rules
+
+            _, by_cat = await sa._catalog(session, branch_id)
+            allowed = {it.id: it for its in by_cat.values() for it in its
+                       if star_rules.source_of(it) == "APPROVER"}
+            values: dict[uuid.UUID, str] = {}
+            for item_id, v in (deductions or {}).items():
+                it = allowed.get(item_id)
+                if it is None or v not in (it.options or []):
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Invalid conduct deduction.")
+                values[item_id] = v
+            await sa.score(session, a=rec, approver_values=values, user_id=approver_user_id)
         rec.status_code = new_status
         rec.approved_by = approver_user_id
         rec.approved_at = now

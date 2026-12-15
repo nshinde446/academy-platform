@@ -152,28 +152,50 @@ async def test_submit_notifies_admins_and_updates(db_session: AsyncSession, seed
     assert "cancelled" in (await _notes_for(db_session, ADMIN))[-1]
 
 
-async def test_today_message_and_blocked_after_punch_in(db_session: AsyncSession, seed_data):
+async def test_today_reason_any_time_and_early_leave(db_session: AsyncSession, seed_data):
+    """DOC-20261212 §4: a reason can be given any time during the day — also
+    after punching in late — and Early Leave is a second kind of notice."""
     await _ensure_admin_role(db_session)
     s = await _staff(db_session, await _dept(db_session), "94002")
     today = _today_ist()
-    now_hhmm = datetime.now(timezone.utc).astimezone(IST).strftime("%H:%M")
-    if now_hhmm < "23:58":
-        await lis.submit(db_session, staff_id=s.id, user_id=ADMIN, day=today,
-                         expected_arrival="23:59", reason="Train delayed")
-        assert "is arriving late today at 11:59 PM" in (await _notes_for(db_session, ADMIN))[-1]
-
-    if now_hhmm > "00:01":
-        with pytest.raises(HTTPException) as e:
-            await lis.submit(db_session, staff_id=s.id, user_id=ADMIN, day=today,
-                             expected_arrival="00:00", reason="Train delayed")
-        assert e.value.status_code == 422  # time already passed
+    await lis.submit(db_session, staff_id=s.id, user_id=ADMIN, day=today,
+                     expected_arrival="23:59", reason="Train delayed")
+    assert "is arriving late today at 11:59 PM" in (await _notes_for(db_session, ADMIN))[-1]
+    # A time that has already passed is fine now (late and telling afterwards).
+    row = await lis.submit(db_session, staff_id=s.id, user_id=ADMIN, day=today,
+                           expected_arrival="00:00", reason="Train delayed")
+    assert row["expected_arrival"] == "00:00"
 
     other = await _staff(db_session, await _dept(db_session, "Security", 95000), "95001")
-    await _fined_day(db_session, other, today)
+    await _fined_day(db_session, other, today)  # punched in 08:05, late
+    row = await lis.submit(db_session, staff_id=other.id, user_id=ADMIN, day=today,
+                           expected_arrival="08:05", reason="Forgot to inform — bike puncture")
+    assert row["informed_after_arrival"] is True and row["can_cancel"] is True
+    assert "gave a reason for arriving late today" in (await _notes_for(db_session, ADMIN))[-1]
+
+    # Early leave: its own notice beside the late arrival one.
+    row = await lis.submit(db_session, staff_id=other.id, user_id=ADMIN, day=today,
+                           expected_arrival="16:30", reason="Child unwell", kind="EARLY_LEAVE")
+    assert row["kind"] == "EARLY_LEAVE" and row["time"] == "16:30"
+    assert "is leaving early today at 4:30 PM" in (await _notes_for(db_session, ADMIN))[-1]
+    mine = await lis.my_list(db_session, staff_id=other.id)
+    assert sorted(x["kind"] for x in mine["upcoming"]) == ["EARLY_LEAVE", "LATE_ARRIVAL"]
+
     with pytest.raises(HTTPException) as e:
         await lis.submit(db_session, staff_id=other.id, user_id=ADMIN, day=today,
-                         expected_arrival="23:59", reason="Train delayed")
-    assert e.value.status_code == 409  # already punched in
+                         expected_arrival="16:30", reason="x y z", kind="LUNCH")
+    assert e.value.status_code == 422
+
+    # HR sees the late reason flagged "Informed after arrival"; the early-leave
+    # notice shows in the day register.
+    out = await review.list_fined_days(db_session, branch_id=BRANCH, start=today, end=today)
+    mine_row = next(x for x in out["rows"] if x["staff_id"] == other.id)
+    assert mine_row["intimation"]["informed_after_arrival"] is True
+    assert mine_row["intimation"]["arrived_after_expected"] is False
+    from app.modules.attendance.services import staff_daily_service
+    reg = await staff_daily_service.day_register(db_session, branch_id=BRANCH, day=today)
+    reg_row = next(x for x in reg if x["emp_code"] == "95001")
+    assert reg_row["early_leave"] == {"expected_arrival": "16:30", "reason": "Child unwell"}
 
 
 async def test_blocked_on_leave_day(db_session: AsyncSession, seed_data):
@@ -201,7 +223,7 @@ async def test_leave_apply_and_approve_notify_admins(db_session: AsyncSession, s
     row = await leave_service.apply_leave(
         db_session, staff_id=s.id, user_id=ADMIN, leave_type="lwp",
         start_date=day, end_date=day, half_day=False, reason="family")
-    assert "Staff Ravi Kale has applied for lwp leave" in (await _notes_for(db_session, ADMIN))[-1]
+    assert "Staff Ravi Kale has applied for Leave Without Pay" in (await _notes_for(db_session, ADMIN))[-1]
 
     # The approver is not told about their own approval; other admins are.
     other_admin = User(email="hr@test.com", password_hash=hash_password("x"),
@@ -330,7 +352,7 @@ async def test_report_shows_reason_and_decision(db_session: AsyncSession, seed_d
     await _fined_day(db_session, s, other)
     db_session.add(StaffLateIntimation(
         branch_id=BRANCH, staff_id=s.id, intimation_date=day, expected_arrival="08:30",
-        reason="Bus late", submitted_at=_ist(day, 8, 20)))
+        reason="Bus late", submitted_at=_ist(day, 8, 2)))
     await db_session.commit()
     await review.decide(db_session, branch_id=BRANCH, day_id=r.id, decision="WAIVE",
                         note="ok", actor_id=ADMIN)

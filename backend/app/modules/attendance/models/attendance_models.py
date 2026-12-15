@@ -230,9 +230,42 @@ class StaffLateIntimation(BaseModel):
         Uuid, ForeignKey("staff.id"), nullable=False, index=True
     )
     intimation_date: Mapped[date] = mapped_column(Date, nullable=False)
+    # The time: expected arrival for LATE_ARRIVAL, leaving time for EARLY_LEAVE.
     expected_arrival: Mapped[str] = mapped_column(String(5), nullable=False)
     reason: Mapped[str] = mapped_column(Text, nullable=False)
     submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # LATE_ARRIVAL | EARLY_LEAVE (spec DOC-20261212 §4, migration 0084).
+    kind: Mapped[str] = mapped_column(
+        String(15), nullable=False, server_default="LATE_ARRIVAL", default="LATE_ARRIVAL"
+    )
+
+
+class StaffFirstLectureSetting(BaseModel):
+    """A teacher's own First Lecture Time for one day (spec DOC-20261212 §5).
+
+    When set, it replaces the timetable's first lecture as the late reference for
+    that day, and it is the "First Lecture Time" printed in the Late Fine Report.
+    One live row per teacher per day; ``regular_time`` records what the timetable
+    said when it was set (audit)."""
+
+    __tablename__ = "staff_first_lecture_settings"
+    __table_args__ = (
+        Index(
+            "uq_staff_first_lecture_settings_staff_date", "staff_id", "lecture_date",
+            unique=True,
+            postgresql_where=text("is_deleted = false"),
+            sqlite_where=text("is_deleted = 0"),
+        ),
+        Index("ix_staff_first_lecture_settings_branch_date", "branch_id", "lecture_date"),
+    )
+
+    branch_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("branch.id"), nullable=False)
+    staff_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("staff.id"), nullable=False)
+    lecture_date: Mapped[date] = mapped_column(Date, nullable=False)
+    first_lecture_time: Mapped[str] = mapped_column(String(5), nullable=False)
+    regular_time: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    set_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class StaffShiftPattern(BaseModel):

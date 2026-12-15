@@ -21,6 +21,7 @@ from app.core.database.session import get_db
 from app.modules.auth.models.auth_models import User
 from app.modules.auth.permissions.rbac import get_current_user
 from app.modules.teacher_portal.schemas.portal_schemas import (
+    FirstLectureSet,
     LateArrivalSubmit,
     LeaveApply,
     MonthSummary,
@@ -34,6 +35,7 @@ from app.modules.teacher_portal.schemas.portal_schemas import (
 from app.modules.teacher_portal.services import (
     auth_events,
     config_service,
+    first_lecture_service,
     late_intimation_service,
     leave_service,
     notification_inbox_service,
@@ -415,11 +417,14 @@ async def delete_weekend_plan(
 
 @me_router.get("/self-assessment-form")
 async def my_self_assessment_form(
+    on: date | None = Query(None),
     me: TeacherSession = Depends(get_current_teacher),
     session: AsyncSession = Depends(get_db),
 ):
-    """The form definition: categories, items + dropdown options, rated flags."""
-    return await self_assessment_service.form_definition(session, staff_id=me.staff_id)
+    """The form definition: categories, items + options + star values, who
+    fills each item, and (with ``on``) the deductions detected for that day."""
+    return await self_assessment_service.form_definition(
+        session, staff_id=me.staff_id, on=on)
 
 
 @me_router.get("/self-assessments")
@@ -573,7 +578,7 @@ async def submit_late_arrival(
 ):
     return await late_intimation_service.submit(
         session, staff_id=me.staff_id, user_id=me.user_id, day=body.date,
-        expected_arrival=body.expected_arrival, reason=body.reason,
+        expected_arrival=body.expected_arrival, reason=body.reason, kind=body.kind,
         ip=request.client.host if request.client else None,
     )
 
@@ -590,3 +595,42 @@ async def cancel_late_arrival(
         ip=request.client.host if request.client else None,
     )
     return {"message": "cancelled"}
+
+
+# ── Teacher First Lecture Time for the day (DOC-20261212 §5) ─────────────────
+
+
+@me_router.get("/first-lecture")
+async def my_first_lecture_days(
+    days: int = Query(7, ge=1, le=30),
+    me: TeacherSession = Depends(get_current_teacher),
+    session: AsyncSession = Depends(get_db),
+):
+    return await first_lecture_service.my_days(session, staff_id=me.staff_id, days=days)
+
+
+@me_router.put("/first-lecture")
+async def set_first_lecture(
+    body: FirstLectureSet,
+    request: Request,
+    me: TeacherSession = Depends(get_current_teacher),
+    session: AsyncSession = Depends(get_db),
+):
+    return await first_lecture_service.set_time(
+        session, staff_id=me.staff_id, user_id=me.user_id, day=body.date,
+        first_lecture_time=body.first_lecture_time, reason=body.reason,
+        ip=request.client.host if request.client else None,
+    )
+
+
+@me_router.delete("/first-lecture/{day}")
+async def clear_first_lecture(
+    day: date,
+    request: Request,
+    me: TeacherSession = Depends(get_current_teacher),
+    session: AsyncSession = Depends(get_db),
+):
+    return await first_lecture_service.clear(
+        session, staff_id=me.staff_id, user_id=me.user_id, day=day,
+        ip=request.client.host if request.client else None,
+    )

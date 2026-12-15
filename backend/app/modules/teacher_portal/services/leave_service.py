@@ -30,8 +30,14 @@ from app.modules.teacher.models.teacher_models import (
 from app.modules.teacher.repositories import teacher_repository
 from app.modules.teacher_portal.services import config_service
 
-LEAVE_TYPES = ("casual", "sick", "paid", "lwp")
-QUOTA_TYPES = ("casual", "sick", "paid")  # lwp has no quota
+# "wof" = WOF/LEAVE (DOC-20261212 §2): taking a weekly off as leave. It has no
+# yearly quota — it is limited by the month's WOF allowance (Total − Required
+# days from Payroll Month Setup, see attendance.staff_wof_service), shown on the
+# balance screen as "WOF left this month".
+LEAVE_TYPES = ("casual", "sick", "paid", "lwp", "wof")
+QUOTA_TYPES = ("casual", "sick", "paid")  # lwp and wof have no yearly quota
+LEAVE_LABELS = {"casual": "Casual leave", "sick": "Sick leave", "paid": "Paid leave",
+                "lwp": "Leave Without Pay", "wof": "WOF/LEAVE"}
 _ACTIVE = ("pending", "approved")  # statuses that hold/consume balance
 
 
@@ -175,6 +181,17 @@ async def apply_leave(
                 detail=(f"Not enough {leave_type} balance "
                         f"({bal['available']:g} left). Apply Leave Without Pay instead."),
             )
+    # WOF/LEAVE inside the running month can't exceed what is left of its
+    # WOF allowance (other months: checked when they are set up / marked).
+    if leave_type == "wof":
+        wm = await _wof_month(session, s)
+        if wm["left"] is not None and (start_date.year, start_date.month) == (wm["year"], wm["month"]):
+            if days > wm["left"]:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(f"Only {wm['left']:g} WOF left this month. "
+                            "Apply another leave type for the rest."),
+                )
 
     leave = await teacher_repository.create_leave(
         session, staff_id=s.id, teacher_id=s.linked_teacher_id, branch_id=s.branch_id,
@@ -193,7 +210,8 @@ async def apply_leave(
     await admin_notify.notify_admins(
         session, branch_id=s.branch_id, record_type=admin_notify.RECORD_LEAVE,
         record_id=leave.id, actor_user_id=user_id,
-        message=(f"Staff {_staff_name(s)} has applied for {leave_type} leave: "
+        message=(f"Staff {_staff_name(s)} has applied for "
+                 f"{LEAVE_LABELS.get(leave_type, leave_type + ' leave')}: "
                  f"{_span(start_date, end_date, half_day)} (awaiting approval)."),
     )
     return _row(leave, days)
@@ -258,6 +276,37 @@ async def balance(session: AsyncSession, staff_id: uuid.UUID, year: int) -> dict
     return {
         "year": year,
         "types": [await _type_balance(session, s, lt, year) for lt in LEAVE_TYPES],
+        "wof_month": await _wof_month(session, s),
+    }
+
+
+async def _wof_month(session: AsyncSession, s: Staff) -> dict:
+    """This month's WOF allowance for the WOF/LEAVE card (DOC-20261212 §2/§3):
+    allowance = Total − Required days, used = absences already shown as WOF,
+    planned = pending/approved WOF/LEAVE days still ahead this month."""
+    from app.modules.attendance.services import staff_wof_service
+
+    today = await staff_wof_service._today(session, s.branch_id)
+    info = (await staff_wof_service.month_summary(
+        session, branch_id=s.branch_id, staff=[s], year=today.year, month=today.month,
+        today=today,
+    ))[s.id]
+    planned = 0.0
+    month_end = date(today.year + (today.month == 12), today.month % 12 + 1, 1) - timedelta(days=1)
+    for lv in await _own_leaves(session, s):
+        if lv.leave_type != "wof" or lv.approval_status not in _ACTIVE:
+            continue
+        lo, hi = max(lv.start_date, today), min(lv.end_date, month_end)
+        if lo <= hi:
+            planned += 0.5 if lv.half_day else float((hi - lo).days + 1)
+    used = len(info["wof_dates"])
+    # Fixed weekly offs (if any) already use part of Total − Required.
+    allowance = info.get("absence_allowance") if info["set_up"] else None
+    return {
+        "year": today.year, "month": today.month, "set_up": info["set_up"],
+        "days_in_month": info["days_in_month"], "required_days": info["required"],
+        "allowance": allowance, "used": used, "planned": planned,
+        "left": None if allowance is None else max(0.0, allowance - used - planned),
     }
 
 

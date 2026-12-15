@@ -9,7 +9,8 @@ export type AttendanceFlag =
   | "INCOMPLETE"
   | "COMP_OFF"
   | "MANUAL_PUNCH"
-  | "NO_SHIFT";
+  | "NO_SHIFT"
+  | "LECTURE_SET";
 
 export const FLAG_META: Record<
   AttendanceFlag,
@@ -47,6 +48,11 @@ export const FLAG_META: Record<
   MANUAL_PUNCH: {
     label: "Manual",
     hint: "Punch added by an admin, with a reason.",
+    variant: "secondary",
+  },
+  LECTURE_SET: {
+    label: "1st lecture set",
+    hint: "The teacher set their own First Lecture Time for this day; lateness is judged against it.",
     variant: "secondary",
   },
   NO_SHIFT: {

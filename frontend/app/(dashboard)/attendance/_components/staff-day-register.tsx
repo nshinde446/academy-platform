@@ -48,6 +48,12 @@ function StatusBadge({ status }: { status: string }) {
     return <Badge variant="warning">Half day</Badge>;
   if (status === "WO")
     return <Badge variant="secondary">Weekly off</Badge>;
+  if (status === "WOF")
+    return (
+      <Badge variant="secondary" title="Absence inside the month's weekly-off allowance (Total − Required days)">
+        WOF
+      </Badge>
+    );
   if (status === "HOLIDAY")
     return <Badge variant="secondary">Holiday</Badge>;
   return <Badge variant="destructive">Absent</Badge>;
@@ -92,7 +98,7 @@ export function StaffDayRegister({
     let late = 0;
     let fine = 0;
     for (const r of rows) {
-      if (r.status === "WO" || r.status === "HOLIDAY") continue;
+      if (r.status === "WO" || r.status === "WOF" || r.status === "HOLIDAY") continue;
       considered += 1;
       if (PRESENT.has(r.status)) present += 1;
       else absent += 1;
@@ -255,6 +261,14 @@ export function StaffDayRegister({
                         title={r.intimation.reason}
                       >
                         Informed: by {time12h(r.intimation.expected_arrival)} · {r.intimation.reason}
+                      </span>
+                    )}
+                    {r.early_leave && (
+                      <span
+                        className="mt-0.5 block max-w-[16rem] truncate text-[11px] text-sky-800 dark:text-sky-200"
+                        title={r.early_leave.reason}
+                      >
+                        Early leave: {time12h(r.early_leave.expected_arrival)} · {r.early_leave.reason}
                       </span>
                     )}
                   </TableCell>

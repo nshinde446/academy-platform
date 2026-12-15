@@ -265,6 +265,21 @@ class RankRow(BaseModel):
     # Per-subject marks keyed by subject name (per-subject flow); None = absent for
     # that subject. Empty for an OMR/single-total test.
     subject_marks: dict[str, float | None] = {}
+    # The student's batch among the test's batches (DOC-20261212 §7.2/§7.3).
+    batch_id: uuid.UUID | None = None
+    batch_name: str | None = None
+    batch_color: str | None = None
+
+
+class RankBatch(BaseModel):
+    batch_id: uuid.UUID
+    name: str
+    color: str  # "#RRGGBB" light tint, one per batch
+
+
+class TieBreakPlan(BaseModel):
+    stream: str  # PCM | PCB
+    order: list[str] = []  # subjects checked, in order, when totals are equal
 
 
 class SubjectColumn(BaseModel):
@@ -312,6 +327,9 @@ class RankListResponse(BaseModel):
     ranked: list[RankRow]       # appeared, highest → lowest
     absentees: list[RankRow]    # grouped at the bottom
     needs_review: list[ReviewRow]  # unmatched CSV rows (excluded from ranking)
+    batches: list[RankBatch] = []
+    multi_batch: bool = False  # one test for several batches → show batch per student
+    tie_break: TieBreakPlan | None = None
 
 
 class ResolveReviewRequest(BaseModel):

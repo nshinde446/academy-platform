@@ -72,11 +72,11 @@ async def test_datewise_full_month_header_and_columns(db_session: AsyncSession, 
     col_a = [r[0] for r in rows]
     # Full calendar month -> "Month - October 2026" banner.
     assert "Month - October 2026" in col_a
-    # Header row: Empcode, Name, 31 day columns, then 6 totals = 39 columns.
+    # Header row: Empcode, Name, 31 day columns, then 7 totals = 40 columns.
     header = next(r for r in rows if r[0] == "Empcode")
     assert header[1] == "Name"
     assert header[2] == "1" and header[32] == "31"  # day columns 1..31
-    assert list(header[33:39]) == ex.DATEWISE_TOTAL_CODES  # P A HD L HL WO
+    assert list(header[33:40]) == ex.DATEWISE_TOTAL_CODES  # P A HD L HL WO WOF
 
 
 async def test_datewise_codes_and_totals_reconcile(db_session: AsyncSession, seed_data):
@@ -96,7 +96,7 @@ async def test_datewise_codes_and_totals_reconcile(db_session: AsyncSession, see
     assert days[4] == "A"      # Oct 5 absent
     assert days[5] == "HL"     # Oct 6 holiday
 
-    totals = dict(zip(ex.DATEWISE_TOTAL_CODES, data_row[33:39]))
+    totals = dict(zip(ex.DATEWISE_TOTAL_CODES, data_row[33:40]))
     # Totals reconcile with the day cells.
     for code in ex.DATEWISE_TOTAL_CODES:
         assert totals[code] == days.count(code), code
@@ -104,7 +104,9 @@ async def test_datewise_codes_and_totals_reconcile(db_session: AsyncSession, see
     assert totals["HL"] == 1
     # Sundays 4/11/18/25 are WO; everything else with no row is A.
     assert totals["WO"] == 4
-    # Every day carries exactly one code: the six totals sum to 31.
+    # No Payroll Month Setup for October here → no WOF marking.
+    assert totals["WOF"] == 0
+    # Every day carries exactly one code: the totals sum to 31.
     assert sum(totals.values()) == 31
 
 

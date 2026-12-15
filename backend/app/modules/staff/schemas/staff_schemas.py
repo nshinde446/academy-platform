@@ -145,6 +145,9 @@ class StaffDayRegisterRow(BaseModel):
     flags: list[str] = []
     # The staff member's prior intimation of late arrival for the day.
     intimation: dict | None = None
+    # Early-leave notice for the day (DOC-20261212 §4.2): {expected_arrival
+    # (= leaving time), reason}.
+    early_leave: dict | None = None
 
 
 class StaffManualMarkRequest(BaseModel):

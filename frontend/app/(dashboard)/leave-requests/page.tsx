@@ -124,7 +124,9 @@ export default function LeaveRequestsPage() {
                     ) : null}
                   </div>
                   <div className="text-xs text-muted-foreground">
-                    <span className="capitalize">{l.leave_type === "lwp" ? "Leave without pay" : l.leave_type}</span>
+                    <span className="capitalize">
+                      {l.leave_type === "lwp" ? "Leave without pay" : l.leave_type === "wof" ? "WOF/LEAVE" : l.leave_type}
+                    </span>
                     {l.half_day ? " (half day)" : ""}
                     {l.days != null ? ` · ${l.days} day${l.days === 1 ? "" : "s"}` : ""}
                     {" · "}

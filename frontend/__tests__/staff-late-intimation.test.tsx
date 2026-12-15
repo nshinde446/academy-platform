@@ -48,14 +48,14 @@ describe("late-arrival helpers", () => {
   it("validates the notice like the server does", () => {
     const today = "2026-12-09";
     const ok = { date: today, time: "10:40", reason: "Vehicle breakdown" };
-    expect(validateNotice(ok, today, "09:00")).toBeNull();
-    expect(validateNotice({ ...ok, reason: "  " }, today, "09:00")).toMatch(/reason/i);
-    expect(validateNotice({ ...ok, date: "2026-12-08" }, today, "09:00")).toMatch(/today or a future/);
-    expect(validateNotice({ ...ok, time: "" }, today, "09:00")).toMatch(/arrival time/);
-    expect(validateNotice(ok, today, "11:00")).toMatch(/already passed/);
-    expect(validateNotice({ ...ok, date: addDays(today, 31) }, today, "09:00")).toMatch(/30 days/);
-    // A future date doesn't care about the current time.
-    expect(validateNotice({ ...ok, date: addDays(today, 1) }, today, "23:00")).toBeNull();
+    expect(validateNotice(ok, today)).toBeNull();
+    expect(validateNotice({ ...ok, reason: "  " }, today)).toMatch(/reason/i);
+    expect(validateNotice({ ...ok, date: "2026-12-08" }, today)).toMatch(/day is over/);
+    expect(validateNotice({ ...ok, time: "" }, today)).toMatch(/arrival time/);
+    expect(validateNotice({ ...ok, time: "", kind: "EARLY_LEAVE" }, today)).toMatch(/leaving/);
+    expect(validateNotice({ ...ok, date: addDays(today, 31) }, today)).toMatch(/30 days/);
+    // DOC-20261212 §4: a time that already passed today is fine (late, telling afterwards).
+    expect(validateNotice({ ...ok, time: "07:00" }, today)).toBeNull();
   });
 
   it("labels a reviewed fine", () => {

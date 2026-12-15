@@ -31,6 +31,8 @@ export interface StaffDayRegisterRow {
   flags?: string[];
   // The staff member's advance notice of late arrival for this day.
   intimation?: { expected_arrival: string; reason: string } | null;
+  // Early-leave notice for the day (DOC-20261212 §4.2); expected_arrival = leaving time.
+  early_leave?: { expected_arrival: string; reason: string } | null;
 }
 
 // Manager hand-enters a staff In Time (and optionally Out Time) when the device

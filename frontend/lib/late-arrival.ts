@@ -2,12 +2,22 @@
 
 export type FineDecision = "KEEP" | "WAIVE";
 
+/** LATE_ARRIVAL = arriving late; EARLY_LEAVE = leaving early (DOC-20261212 §4). */
+export type NoticeKind = "LATE_ARRIVAL" | "EARLY_LEAVE";
+
+export const KIND_LABEL: Record<NoticeKind, string> = {
+  LATE_ARRIVAL: "Late arrival",
+  EARLY_LEAVE: "Early leave",
+};
+
 export interface LateArrivalNotice {
   id: string;
+  kind?: NoticeKind; // absent on old payloads = LATE_ARRIVAL
   date: string; // yyyy-mm-dd
-  expected_arrival: string; // HH:MM (24h)
+  expected_arrival: string; // HH:MM (24h): arrival, or leaving time for EARLY_LEAVE
   reason: string;
   submitted_at: string | null;
+  informed_after_arrival?: boolean;
   can_cancel: boolean;
   fine_decision: FineDecision | null;
   fine_decision_note: string | null;
@@ -51,17 +61,18 @@ export function localToday(now: Date = new Date()): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }
 
-/** Client-side check before submit; the server re-validates everything. */
+/** Client-side check before submit; the server re-validates everything.
+ * A reason may be given any time on the day itself (also after arriving late),
+ * so a time that has already passed today is fine. */
 export function validateNotice(
-  input: { date: string; time: string; reason: string },
+  input: { date: string; time: string; reason: string; kind?: NoticeKind },
   today: string,
-  nowHHMM: string,
 ): string | null {
   if (!input.date) return "Pick the date.";
-  if (input.date < today) return "You can only inform for today or a future date.";
+  if (input.date < today) return "That day is over — a reason can be given only on the day itself.";
   if (input.date > addDays(today, MAX_DAYS_AHEAD)) return `You can inform at most ${MAX_DAYS_AHEAD} days ahead.`;
-  if (!/^\d{2}:\d{2}$/.test(input.time)) return "Enter your expected arrival time.";
-  if (input.date === today && input.time <= nowHHMM) return "That time has already passed.";
+  if (!/^\d{2}:\d{2}$/.test(input.time))
+    return input.kind === "EARLY_LEAVE" ? "Enter the time you are leaving." : "Enter your arrival time.";
   const r = input.reason.trim();
   if (r.length < REASON_MIN) return "Please enter a reason / remark.";
   if (r.length > REASON_MAX) return `Reason must be at most ${REASON_MAX} characters.`;

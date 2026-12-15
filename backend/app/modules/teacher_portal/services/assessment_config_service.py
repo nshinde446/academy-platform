@@ -49,6 +49,9 @@ async def catalog(session: AsyncSession, *, branch_id: uuid.UUID) -> dict:
                         "id": it.id, "name": it.item_name, "input_type": it.input_type,
                         "options": it.options, "sort_order": it.sort_order,
                         "active": it.active,
+                        "star_value": (float(it.star_value)
+                                       if it.star_value is not None else None),
+                        "auto_key": it.auto_key,
                     }
                     for it in by_cat.get(c.id, [])
                 ],
@@ -74,7 +77,7 @@ async def _item(session, branch_id, item_id) -> AssessmentItemMaster:
 async def add_item(
     session: AsyncSession, *, branch_id: uuid.UUID, user_id: uuid.UUID,
     category_id: uuid.UUID, item_name: str, input_type: str,
-    options: list[str], sort_order: int = 0,
+    options: list[str], sort_order: int = 0, star_value: float | None = None,
 ) -> dict:
     if input_type not in ASSESSMENT_INPUT_TYPES:
         raise HTTPException(
@@ -92,7 +95,10 @@ async def add_item(
     it = AssessmentItemMaster(
         branch_id=branch_id, category_id=category_id, item_name=item_name.strip(),
         input_type=input_type, options=list(options), sort_order=sort_order,
-        active=True, created_by=user_id)
+        active=True, created_by=user_id,
+        # A new item always carries a value (0 if not given) so the catalog
+        # upgrade never mistakes it for a first-catalog item.
+        star_value=float(star_value or 0))
     session.add(it)
     await session.flush()
     return {"id": it.id}
@@ -102,8 +108,11 @@ async def update_item(
     session: AsyncSession, *, branch_id: uuid.UUID, user_id: uuid.UUID,
     item_id: uuid.UUID, item_name: str | None = None, options: list[str] | None = None,
     active: bool | None = None, sort_order: int | None = None,
+    star_value: float | None = None,
 ) -> dict:
     it = await _item(session, branch_id, item_id)
+    if star_value is not None:
+        it.star_value = star_value
     if item_name is not None:
         it.item_name = item_name.strip()
     if options is not None:

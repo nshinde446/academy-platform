@@ -159,7 +159,9 @@ async def generate(
             "late_minutes": mins,
             "fine": fine,
             "color": color,
-            "basis": _BASIS.get(fig["reference_kind"], "—"),
+            "basis": (
+                _BASIS_SET if policy.LECTURE_SET in fig["flags"]
+                else _BASIS.get(fig["reference_kind"], "—")),
             "flags": ", ".join(policy.FLAG_LABELS[f] for f in fig["flags"]),
             "intimation": _intimation_text(
                 intimations.get((staff.id, d.attendance_date)), d.attendance_date,
@@ -179,6 +181,7 @@ async def generate(
     report = {
         "brand": brand, "emp_code": staff.emp_code, "name": name,
         "staff_type": "Teaching" if staff.staff_type == "TEACHING" else "Non-Teaching",
+        "headers": _headers(staff.staff_type),
         "period": period, "rows": rows, "total": total,
         "note_heading": note_heading, "note_lines": note_lines,
     }
@@ -190,9 +193,18 @@ async def generate(
 
 # ── Renderers ────────────────────────────────────────────────────────────────
 
-_HEADERS = ["Date", "Reference Time", "IN Time", "Late IN",
+_HEADERS = ["Date", "First Lecture Time", "IN Time", "Late IN",
             "Late Minutes", "Fine Amount", "Judged Against", "Flags",
             "Prior Intimation", "HR Decision"]
+
+
+def _headers(staff_type: str | None) -> list[str]:
+    """Column 2 is "First Lecture Time" (DOC-20261212 §1, was "Reference
+    Time"). Non-teaching staff are judged on their shift start, not a lecture,
+    so their report names it "Shift Start Time"."""
+    if staff_type == "TEACHING":
+        return list(_HEADERS)
+    return [_HEADERS[0], "Shift Start Time", *_HEADERS[2:]]
 
 
 def _intimation_text(i, day, in_local, reference_hhmm, tz) -> str:
@@ -205,11 +217,14 @@ def _intimation_text(i, day, in_local, reference_hhmm, tz) -> str:
     f = review.intimation_flags(
         i, day=day, in_local=in_local, reference_hhmm=reference_hhmm, tz=tz)
     tags = []
-    if f["informed_after_start"]:
+    if f["informed_after_arrival"]:
+        tags.append("Informed after arrival")
+    elif f["informed_after_start"]:
         tags.append("Informed after start")
     if f["arrived_after_expected"]:
         tags.append("Later than informed")
-    text = f"Expected {i.expected_arrival} — {i.reason}"
+    text = (i.reason if f["informed_after_arrival"]
+            else f"Expected {i.expected_arrival} — {i.reason}")
     return text + (f" [{'; '.join(tags)}]" if tags else "")
 
 
@@ -223,6 +238,7 @@ def _decision_text(fig: dict, note: str | None) -> str:
     return text + (f" — {note}" if note else "")
 
 _BASIS = {"LECTURE": "First lecture", "SHIFT": "Shift start"}
+_BASIS_SET = "First lecture (set by teacher)"
 
 # The fine-slab note printed below the table (like the Faculty Report policy
 # note). Built from the live slabs so it always matches what is actually charged.
@@ -274,7 +290,7 @@ def _note_html(r: dict) -> str:
 
 
 def _html(r: dict, gen: str) -> str:
-    ths = "".join(f"<th>{ex._esc(h)}</th>" for h in _HEADERS)
+    ths = "".join(f"<th>{ex._esc(h)}</th>" for h in r.get("headers", _HEADERS))
     body = "".join(
         "<tr>"
         f"<td class='c'>{ex._esc(row['date'])}</td>"
@@ -322,7 +338,7 @@ def _xlsx(r: dict) -> bytes:
     ws["A4"] = r["period"]
 
     head = 6
-    for c, h in enumerate(_HEADERS, start=1):
+    for c, h in enumerate(r.get("headers", _HEADERS), start=1):
         ws.cell(row=head, column=c, value=h).font = Font(bold=True)
     for i, row in enumerate(r["rows"], start=head + 1):
         ws.cell(row=i, column=1, value=row["date"])

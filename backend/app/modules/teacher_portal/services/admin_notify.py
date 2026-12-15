@@ -21,6 +21,7 @@ ADMIN_NOTIFY_ROLES = ("super_admin", "branch_admin", "academic_head")
 RECORD_LATE_ARRIVAL = "late_arrival"
 RECORD_LEAVE = "leave_request"
 RECORD_FINE_DECISION = "fine_decision"
+RECORD_FIRST_LECTURE = "first_lecture"
 
 
 async def admin_recipients(session: AsyncSession, branch_id: uuid.UUID) -> list[uuid.UUID]:

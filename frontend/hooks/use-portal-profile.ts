@@ -43,4 +43,5 @@ export const TEACHING_ONLY_HREFS: ReadonlySet<string> = new Set([
   "/my-day/productivity",
   "/my-day/weekend-plan",
   "/my-day/self-assessment",
+  "/my-day/first-lecture",
 ]);

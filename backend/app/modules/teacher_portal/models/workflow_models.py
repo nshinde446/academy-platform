@@ -43,7 +43,7 @@ SELF_ASSESSMENT_STATUSES = frozenset(
 #   COUNT   — a count dropdown, e.g. 0,1,2,...,8+
 #   STATUS  — Not Applicable | Not Done | Partially Done | Done
 #   DEDUCTION — a No/Yes chip, or a 0..5 count for Late Entry / Off Lecture / Half Day
-ASSESSMENT_INPUT_TYPES = frozenset({"COUNT", "STATUS", "DEDUCTION"})
+ASSESSMENT_INPUT_TYPES = frozenset({"COUNT", "STATUS", "DEDUCTION", "YESNO"})
 
 # Record types used by the shared ApproverLog and in-app notifications.
 RECORD_TYPES = frozenset({"WEEKEND_PLAN", "SELF_ASSESSMENT"})
@@ -191,6 +191,14 @@ class AssessmentItemMaster(BaseModel):
     active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="true", default=True
     )
+    # Automatic award (spec DOC-20261212 §6, migration 0084): stars per unit —
+    # a count × this, a Yes/Done = this once. Negative for deductions. NULL =
+    # an item from before the automatic rules (scores 0).
+    star_value: Mapped[float | None] = mapped_column(Numeric(5, 2), nullable=True)
+    # A deduction the system detects from attendance / the timetable instead of
+    # the teacher choosing it (LATE_ENTRY, OFF_LECTURE, SHORT_LECTURE, NO_PUNCH,
+    # INFORMED_LEAVE, UNINFORMED_LEAVE). NULL = filled in by hand.
+    auto_key: Mapped[str | None] = mapped_column(String(30), nullable=True)
 
 
 class SelfAssessment(BaseModel):
@@ -239,6 +247,9 @@ class SelfAssessment(BaseModel):
     submitted_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # How the automatic total was reached (migration 0084): per item
+    # {item, value, stars} plus earned / deducted totals.
+    star_breakdown: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
 
 class SelfAssessmentItem(BaseModel):

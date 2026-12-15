@@ -7,37 +7,23 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/toast";
 import apiClient, { apiErrorMessage } from "@/services/api-client";
+import { fmtStars, starRule, starTotals, type StarCategory } from "@/lib/star-system";
 
 type Status = "DRAFT" | "PENDING" | "APPROVED" | "REJECTED" | "ABSENT";
 
-interface Item {
-  id: string;
-  name: string;
-  input_type: string;
-  options: string[];
-}
-interface Category {
-  id: string;
-  name: string;
-  is_deduction: boolean;
-  rated: boolean;
-  items: Item[];
-}
 interface FormDef {
-  categories: Category[];
-  max_total_star: number;
+  categories: StarCategory[];
+  auto_values: Record<string, string>;
 }
 interface Assessment {
   id: string;
   assess_date: string;
   status: Status;
   final_total_star: number;
-  max_total_star: number;
   miscellaneous_text: string | null;
   latest_approver_comment: string | null;
   can_edit: boolean;
   items: Record<string, string>;
-  stars: Record<string, number>;
 }
 
 const STATUS_CHIP: Record<Status, string> = {
@@ -53,31 +39,6 @@ function today(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-function StarPicker({
-  value, onChange, disabled,
-}: { value: number; onChange: (v: number) => void; disabled: boolean }) {
-  return (
-    <div className="flex items-center gap-1" role="radiogroup" aria-label="Star rating">
-      {[1, 2, 3, 4, 5].map((n) => (
-        <button
-          key={n}
-          type="button"
-          disabled={disabled}
-          aria-label={`${n} star${n > 1 ? "s" : ""}`}
-          aria-pressed={value >= n}
-          onClick={() => onChange(n)}
-          className={`text-lg leading-none transition-colors disabled:cursor-not-allowed ${
-            value >= n ? "text-amber-500" : "text-muted-foreground/40"
-          }`}
-        >
-          ★
-        </button>
-      ))}
-      <span className="ml-1 text-xs text-muted-foreground">({value || 0}/5)</span>
-    </div>
-  );
-}
-
 export default function PortalSelfAssessmentPage() {
   const router = useRouter();
   const toast = useToast();
@@ -89,22 +50,23 @@ export default function PortalSelfAssessmentPage() {
   const [saving, setSaving] = useState(false);
 
   const [itemValues, setItemValues] = useState<Record<string, string>>({});
-  const [stars, setStars] = useState<Record<string, number>>({});
   const [misc, setMisc] = useState("");
   const [tick, setTick] = useState(0);
 
+  // The form for the chosen date carries the deductions the system detected
+  // that day (late entry, off / short lecture, no punch, leave).
   useEffect(() => {
     let on = true;
     (async () => {
       try {
-        const f = await apiClient.get<FormDef>("/api/v1/me/self-assessment-form");
+        const f = await apiClient.get<FormDef>("/api/v1/me/self-assessment-form", { params: { on: date } });
         if (on) setForm(f.data);
       } catch (e) {
         if (apiErrorMessage(e, "") === "PASSWORD_CHANGE_REQUIRED") router.push("/change-password");
       }
     })();
     return () => { on = false; };
-  }, [router]);
+  }, [date, tick, router]);
 
   useEffect(() => {
     let on = true;
@@ -117,7 +79,6 @@ export default function PortalSelfAssessmentPage() {
         if (on) {
           setExisting(a);
           setItemValues(a?.items ?? {});
-          setStars(a?.stars ?? {});
           setMisc(a?.miscellaneous_text ?? "");
         }
       } catch (e) {
@@ -131,13 +92,22 @@ export default function PortalSelfAssessmentPage() {
 
   const locked = existing != null && !existing.can_edit;
 
-  const ratedCategories = useMemo(
-    () => (form?.categories ?? []).filter((c) => c.rated),
+  // Values the total is computed from: the teacher's picks, the system's
+  // detected deductions (always fresh), and any approver deductions saved.
+  const values = useMemo(() => {
+    const v: Record<string, string> = { ...itemValues };
+    for (const [k, val] of Object.entries(form?.auto_values ?? {})) v[k] = val;
+    return v;
+  }, [itemValues, form]);
+  const totals = useMemo(() => starTotals(form?.categories ?? [], values), [form, values]);
+  const teacherItemIds = useMemo(
+    () =>
+      new Set(
+        (form?.categories ?? []).flatMap((c) =>
+          c.items.filter((it) => (it.filled_by ?? "TEACHER") === "TEACHER").map((it) => it.id),
+        ),
+      ),
     [form],
-  );
-  const finalTotal = useMemo(
-    () => ratedCategories.reduce((sum, c) => sum + (stars[c.id] || 0), 0),
-    [ratedCategories, stars],
   );
 
   function body() {
@@ -146,19 +116,12 @@ export default function PortalSelfAssessmentPage() {
       approver_id: null,
       miscellaneous_text: misc.trim() || null,
       items: Object.entries(itemValues)
-        .filter(([, v]) => v)
+        .filter(([k, v]) => v && teacherItemIds.has(k))
         .map(([item_master_id, selected_value]) => ({ item_master_id, selected_value })),
-      stars: Object.entries(stars)
-        .filter(([, v]) => v)
-        .map(([category_id, v]) => ({ category_id, stars: v })),
     };
   }
 
   async function save(submit: boolean) {
-    if (submit && ratedCategories.some((c) => !stars[c.id])) {
-      toast.error("Rate all four categories", "Give each main category a 1–5 star rating before submitting.");
-      return;
-    }
     setSaving(true);
     try {
       await apiClient.put("/api/v1/me/self-assessments", body(), { params: { submit } });
@@ -187,9 +150,9 @@ export default function PortalSelfAssessmentPage() {
       <div>
         <h1 className="text-xl font-semibold leading-tight">Daily Self-Assessment</h1>
         <p className="text-sm text-muted-foreground">
-          Record your day using the Star System. Pick a value for each item,
-          rate each of the four main areas 1–5 stars, and submit for approval.
-          Miscellaneous is the only free-text field.
+          Record your day using the Star System. Pick what you did for each item —
+          stars are added automatically. Deductions marked Auto come from your
+          attendance and lectures; conduct deductions are set by your approver.
         </p>
       </div>
 
@@ -227,49 +190,66 @@ export default function PortalSelfAssessmentPage() {
                 <CardContent className="pt-4">
                   <div className="mb-3 text-sm font-semibold">{c.name}</div>
                   <div className="flex flex-col gap-2">
-                    {c.items.map((it) => (
-                      <div key={it.id} className="flex items-center justify-between gap-2">
-                        <Label className="text-xs">{it.name}</Label>
-                        <select
-                          className="h-8 w-40 rounded-md border bg-background px-2 text-xs disabled:opacity-60"
-                          disabled={locked}
-                          value={itemValues[it.id] ?? ""}
-                          onChange={(e) => setItemValues((v) => ({ ...v, [it.id]: e.target.value }))}
-                        >
-                          <option value="">—</option>
-                          {it.options.map((o) => <option key={o} value={o}>{o}</option>)}
-                        </select>
-                      </div>
-                    ))}
+                    {c.items.map((it) => {
+                      const by = it.filled_by ?? "TEACHER";
+                      const rule = starRule(it);
+                      return (
+                        <div key={it.id} className="flex items-center justify-between gap-2">
+                          <Label className="text-xs">
+                            {it.name}
+                            {rule && (
+                              <span
+                                className={`ml-1 whitespace-nowrap font-medium ${
+                                  c.is_deduction ? "text-red-600 dark:text-red-400" : "text-emerald-700 dark:text-emerald-400"
+                                }`}
+                              >
+                                ({rule})
+                              </span>
+                            )}
+                          </Label>
+                          {by === "TEACHER" ? (
+                            <select
+                              aria-label={it.name}
+                              className="h-8 w-28 shrink-0 rounded-md border bg-background px-2 text-xs disabled:opacity-60"
+                              disabled={locked}
+                              value={itemValues[it.id] ?? ""}
+                              onChange={(e) => setItemValues((v) => ({ ...v, [it.id]: e.target.value }))}
+                            >
+                              <option value="">—</option>
+                              {it.options.map((o) => <option key={o} value={o}>{o}</option>)}
+                            </select>
+                          ) : (
+                            <span
+                              className="w-28 shrink-0 text-right text-xs text-muted-foreground"
+                              title={by === "SYSTEM" ? "Detected from attendance / lectures" : "Set by your approver"}
+                            >
+                              {values[it.id] ?? "—"} · {by === "SYSTEM" ? "Auto" : "Approver"}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </CardContent>
               </Card>
             ))}
           </div>
 
-          {/* Star rating */}
+          {/* Automatic total */}
           <Card>
             <CardContent className="pt-4">
-              <div className="mb-3 text-sm font-semibold">Star rating</div>
-              <div className="flex flex-col gap-2">
-                {ratedCategories.map((c) => (
-                  <div key={c.id} className="flex items-center justify-between gap-2">
-                    <Label className="text-xs">{c.name}</Label>
-                    <StarPicker
-                      value={stars[c.id] || 0}
-                      disabled={locked}
-                      onChange={(v) => setStars((s) => ({ ...s, [c.id]: v }))}
-                    />
-                  </div>
-                ))}
-                <div className="mt-2 flex items-center justify-between border-t pt-2 text-sm font-semibold">
+              <div className="flex flex-col gap-1 text-sm">
+                <div className="flex items-center justify-between">
+                  <span>Stars earned</span>
+                  <span className="font-medium text-emerald-700 dark:text-emerald-400">{fmtStars(totals.earned)}</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span>Deductions</span>
+                  <span className="font-medium text-red-600 dark:text-red-400">{fmtStars(totals.deducted)}</span>
+                </div>
+                <div className="mt-1 flex items-center justify-between border-t pt-2 font-semibold">
                   <span>Final Total Star</span>
-                  <span>
-                    {finalTotal} / {form.max_total_star}
-                    <span className="ml-2 text-xs font-normal text-muted-foreground">
-                      ({Math.round((finalTotal / form.max_total_star) * 100)}%)
-                    </span>
-                  </span>
+                  <span aria-label="Final Total Star">★ {totals.total}</span>
                 </div>
               </div>
             </CardContent>

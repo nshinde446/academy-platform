@@ -38,6 +38,7 @@ from app.modules.attendance.models.attendance_models import (
     LateFineSlab,
     StaffAttendancePolicy,
     StaffDailyAttendance,
+    StaffFirstLectureSetting,
     StaffRawPunchLog,
     StaffShiftOverride,
     StaffShiftPattern,
@@ -62,7 +63,10 @@ INCOMPLETE = "INCOMPLETE"
 COMP_OFF = "COMP_OFF"
 MANUAL_PUNCH = "MANUAL_PUNCH"
 NO_SHIFT = "NO_SHIFT"
-ALL_FLAGS = (LATE, LECTURE_MISSED, SHORT_HOURS, INCOMPLETE, COMP_OFF, MANUAL_PUNCH, NO_SHIFT)
+# The teacher set their own First Lecture Time for the day (DOC-20261212 §5).
+LECTURE_SET = "LECTURE_SET"
+ALL_FLAGS = (LATE, LECTURE_MISSED, SHORT_HOURS, INCOMPLETE, COMP_OFF, MANUAL_PUNCH, NO_SHIFT,
+             LECTURE_SET)
 
 FLAG_LABELS = {
     LATE: "Late",
@@ -72,6 +76,7 @@ FLAG_LABELS = {
     COMP_OFF: "Comp-Off",
     MANUAL_PUNCH: "Manual Punch",
     NO_SHIFT: "No shift set",
+    LECTURE_SET: "First lecture set by teacher",
 }
 
 POLICY_DEFAULTS = {
@@ -279,8 +284,13 @@ def evaluate(
     policy: Policy,
     slabs: list[LateFineSlab],
     manual: bool = False,
+    set_first_lecture: datetime | None = None,
 ) -> Evaluation:
-    """Apply the FRS §4 pseudo-logic to one day. Pure."""
+    """Apply the FRS §4 pseudo-logic to one day. Pure.
+
+    ``set_first_lecture`` is the teacher's own First Lecture Time for the day
+    (DOC-20261212 §5). It replaces the timetable's first lecture: the teacher is
+    judged on reaching campus (first punch) by that time."""
     first_in, last_out = _utc(first_in), _utc(last_out)
 
     if first_in is None:
@@ -320,7 +330,12 @@ def evaluate(
         return ev
 
     late_min = 0
-    if staff_type == TEACHING:
+    if staff_type == TEACHING and set_first_lecture is not None:
+        ev.reference_kind = "LECTURE"
+        ev.reference_at = _utc(set_first_lecture)
+        flags.append(LECTURE_SET)
+        late_min = minutes_late(first_in, ev.reference_at)
+    elif staff_type == TEACHING:
         if first_lecture is None:
             pass  # T6: no lecture → nothing to compare against
         elif first_lecture.missed:
@@ -429,6 +444,8 @@ class PolicyContext:
     holidays: set[date]
     lectures: dict[tuple[uuid.UUID, date], list]  # (teacher_id, local day) → lectures
     punches: dict[tuple[uuid.UUID, date], list[datetime]]
+    # (staff_id, day) → the teacher's own First Lecture Time "HH:MM" (§5).
+    lecture_settings: dict[tuple[uuid.UUID, date], str] = field(default_factory=dict)
 
     @classmethod
     async def load(
@@ -454,6 +471,7 @@ class PolicyContext:
         overrides: dict[tuple[uuid.UUID, date], StaffShiftOverride] = {}
         punches: dict[tuple[uuid.UUID, date], list[datetime]] = defaultdict(list)
         lectures: dict[tuple[uuid.UUID, date], list] = defaultdict(list)
+        lecture_settings: dict[tuple[uuid.UUID, date], str] = {}
 
         if staff_ids:
             for p in (await session.execute(
@@ -472,6 +490,15 @@ class PolicyContext:
                 )
             )).scalars().all():
                 overrides[(o.staff_id, o.override_date)] = o
+            for ls in (await session.execute(
+                select(StaffFirstLectureSetting).where(
+                    StaffFirstLectureSetting.staff_id.in_(staff_ids),
+                    StaffFirstLectureSetting.lecture_date >= start,
+                    StaffFirstLectureSetting.lecture_date <= end,
+                    StaffFirstLectureSetting.is_deleted == False,  # noqa: E712
+                )
+            )).scalars().all():
+                lecture_settings[(ls.staff_id, ls.lecture_date)] = ls.first_lecture_time
             if with_punches:
                 for sid, ts in (await session.execute(
                     select(StaffRawPunchLog.staff_id, StaffRawPunchLog.punch_timestamp).where(
@@ -519,12 +546,22 @@ class PolicyContext:
             slabs=await load_slabs(session),
             patterns=dict(patterns), overrides=overrides, holidays=holidays,
             lectures=dict(lectures), punches=dict(punches),
+            lecture_settings=lecture_settings,
         )
 
     def shift_for(self, staff: Staff, day: date) -> AppliedShift:
         return resolve_shift(
             day, staff, self.patterns.get(staff.id), self.overrides.get((staff.id, day))
         )
+
+    def set_first_lecture(self, staff: Staff, day: date) -> datetime | None:
+        """The teacher's own First Lecture Time for the day (§5), as a UTC
+        instant, or None when they did not set one."""
+        raw = self.lecture_settings.get((staff.id, day))
+        hm = parse_hhmm(raw) if raw else None
+        if hm is None:
+            return None
+        return _utc(local_time_on(day, self.tz_name, hm[0], hm[1]))
 
     def first_lecture(self, staff: Staff, day: date) -> FirstLecture | None:
         """The teacher's first lecture of the day (FRS §4.2, T3/T7/T8). Counts
@@ -568,6 +605,8 @@ class PolicyContext:
             is_holiday=day in self.holidays,
             first_lecture=self.first_lecture(staff, day) if staff_type == TEACHING else None,
             policy=self.policy, slabs=self.slabs, manual=manual,
+            set_first_lecture=(
+                self.set_first_lecture(staff, day) if staff_type == TEACHING else None),
         )
 
 

@@ -14,6 +14,9 @@ Defaults taken for the spec's open questions:
 3. The staff member sees the decision in their portal, and is notified.
 4. Arriving later than the time they gave is flagged "Later than informed".
 Decisions are locked once that month's payroll is closed.
+
+DOC-20261212 §4: a reason may now be given any time during the day, also after
+arriving; such a reason is flagged "Informed after arrival".
 """
 
 from __future__ import annotations
@@ -56,10 +59,17 @@ def intimation_flags(
     intimation: StaffLateIntimation | None, *, day: date, in_local: datetime | None,
     reference_hhmm: str | None, tz,
 ) -> dict:
-    """``informed_after_start`` / ``arrived_after_expected`` for one day."""
-    out = {"informed_after_start": False, "arrived_after_expected": False}
+    """``informed_after_start`` / ``arrived_after_expected`` /
+    ``informed_after_arrival`` for one day."""
+    out = {"informed_after_start": False, "arrived_after_expected": False,
+           "informed_after_arrival": False}
     if intimation is None:
         return out
+    sub_at = _utc(intimation.submitted_at)
+    if sub_at is not None and in_local is not None and sub_at > in_local:
+        # Told after already punching in: the reason explains the delay, the
+        # time they gave is not a forecast, so "Later than informed" is moot.
+        out["informed_after_arrival"] = True
     ref = _minutes(reference_hhmm)
     sub = _utc(intimation.submitted_at)
     if ref is not None and sub is not None:
@@ -69,17 +79,18 @@ def intimation_flags(
             or (sub_local.date() == day and sub_local.hour * 60 + sub_local.minute > ref)
         )
     exp = _minutes(intimation.expected_arrival)
-    if exp is not None and in_local is not None:
+    if exp is not None and in_local is not None and not out["informed_after_arrival"]:
         out["arrived_after_expected"] = in_local.hour * 60 + in_local.minute > exp
     return out
 
 
 async def intimations_by_day(
     session: AsyncSession, *, branch_id: uuid.UUID, start: date, end: date,
-    staff_id: uuid.UUID | None = None,
+    staff_id: uuid.UUID | None = None, kind: str = "LATE_ARRIVAL",
 ) -> dict[tuple[uuid.UUID, date], StaffLateIntimation]:
     q = select(StaffLateIntimation).where(
         StaffLateIntimation.branch_id == branch_id,
+        StaffLateIntimation.kind == kind,
         StaffLateIntimation.is_deleted == False,  # noqa: E712
         StaffLateIntimation.intimation_date >= start,
         StaffLateIntimation.intimation_date <= end,

@@ -42,13 +42,14 @@ _STATUS_FILL = {
     "HALF_DAY": PatternFill("solid", fgColor="FCEFC7"),
     "ABSENT": PatternFill("solid", fgColor="F8D7DA"),
     "WO": PatternFill("solid", fgColor="E7E7EF"),
+    "WOF": PatternFill("solid", fgColor="E7E7EF"),
     "HOLIDAY": PatternFill("solid", fgColor="E7E7EF"),
 }
 
 # Short status codes for the grid (mirrors the e-TimeOffice P/A/WO glyphs).
 STATUS_CODE = {
     "PRESENT": "P", "LATE": "L", "HALF_DAY": "½", "ABSENT": "A",
-    "WO": "WO", "HOLIDAY": "H",
+    "WO": "WO", "WOF": "WOF", "HOLIDAY": "H",
 }
 
 _LIST_HEADERS = [
@@ -271,11 +272,12 @@ def grid_xlsx(
 # cells are highlighted red/blue/grey in both PDF and Excel. A legend and the
 # client's note print below the table. Day columns stay legible in landscape.
 
-DATEWISE_TOTAL_CODES = ["P", "A", "HD", "L", "HL", "WO"]
+DATEWISE_TOTAL_CODES = ["P", "A", "HD", "L", "HL", "WO", "WOF"]
 
 DATEWISE_LEGEND = [
     ("P", "Present"), ("A", "Absent"), ("L", "Late"),
     ("HD", "Half Day"), ("WO", "Weekly Off"), ("HL", "Holiday"),
+    ("WOF", "Weekly Off from the month's allowance (Total − Required days)"),
 ]
 
 # The single client-facing note that prints on the report (open-item default:
