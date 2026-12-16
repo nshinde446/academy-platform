@@ -1030,6 +1030,9 @@ async def list_teacher_leaves(
     teacher_id: uuid.UUID | None = None,
 ) -> list[dict]:
     rows = await teacher_repository.list_leaves(session, branch_id, teacher_id)
+    # Since migration 0082 any department can apply for leave; a non-teaching
+    # staff leave has no teacher_id and nothing to do with the timetable.
+    rows = [l for l in rows if l.teacher_id is not None]
     return [
         {
             "id": l.id,

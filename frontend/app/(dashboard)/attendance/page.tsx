@@ -81,11 +81,16 @@ function isToday(iso: string): boolean {
   );
 }
 
+// One shared empty list: a selector returning a fresh `[]` each call makes the
+// store snapshot change on every render (React #185, infinite update loop) on a
+// direct load of /attendance before /auth/me has filled the user in.
+const NO_ROLES: string[] = [];
+
 export default function AttendancePage() {
   // `isResolving` covers the first-paint window before /auth/me settles, so we
   // show a skeleton instead of flashing a "No branch selected" / 0-0 console.
   const { branchId, isResolving } = useBranchId();
-  const roles = useUserStore((s) => s.user?.roles ?? []);
+  const roles = useUserStore((s) => s.user?.roles ?? NO_ROLES);
   const isAdmin = useMemo(
     () => roles.some((r) => ADMIN_ROLES.has(r)),
     [roles],

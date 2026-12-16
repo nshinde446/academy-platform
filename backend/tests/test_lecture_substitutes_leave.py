@@ -5,7 +5,7 @@ leave, and /lectures/{id}/eligible-substitutes (qualified ∩ free ∩ not-on-le
 """
 
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import pytest
 from httpx import AsyncClient
@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.teacher.models.teacher_models import (
     Teacher,
+    TeacherLeave,
     TeacherSubjectMapping,
 )
 
@@ -111,6 +112,33 @@ async def test_add_list_delete_leave(client: AsyncClient, seed_data):
         params={"branch_id": BRANCH_A_ID},
     )
     assert resp.status_code == 204
+
+
+@pytest.mark.asyncio
+async def test_list_skips_non_teaching_staff_leave(
+    client: AsyncClient, seed_data, db_session: AsyncSession
+):
+    """Since migration 0082 non-teaching staff leaves share this table with
+    teacher_id NULL. The timetable list must skip them instead of 500-ing on
+    the response schema (it broke the Lectures page in production)."""
+    await _login_admin(client)
+    db_session.add(
+        TeacherLeave(
+            teacher_id=None,
+            branch_id=uuid.UUID(BRANCH_A_ID),
+            start_date=date(2026, 6, 10),
+            end_date=date(2026, 6, 10),
+        )
+    )
+    await db_session.commit()
+    resp = await _add_leave(client, TEACHER_ID, "2026-06-11", "2026-06-11")
+    assert resp.status_code == 200
+
+    resp = await client.get(
+        "/api/v1/lectures/teacher-leaves", params={"branch_id": BRANCH_A_ID}
+    )
+    assert resp.status_code == 200
+    assert [l["teacher_id"] for l in resp.json()] == [TEACHER_ID]
 
 
 @pytest.mark.asyncio
