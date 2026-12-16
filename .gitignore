@@ -68,3 +68,5 @@ credentials.txt
 
 .vercel
 .env*.local
+scripts/kt/manifest.json
+docs/user-guide/__pycache__/

@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { IntentLink } from "@/components/layout/intent-link";
 import { usePathname } from "next/navigation";
-import { KeyRound, LogIn, LogOut } from "lucide-react";
+import { BookOpen, KeyRound, LogIn, LogOut } from "lucide-react";
 import { useUserStore } from "@/store/user-store";
 import { useAuthStore } from "@/store/auth-store";
 import { usePayrollEnabled } from "@/hooks/use-payroll";
@@ -259,24 +259,36 @@ export function Sidebar() {
           <NotificationBell />
         </div>
         {user ? (
-          <div className="flex gap-1.5">
-            <button
-              onClick={() => setChangePwOpen(true)}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-[12.5px] font-medium text-foreground transition-colors hover:bg-muted"
-              title="Change password"
+          <>
+            <a
+              href="/documentation"
+              target="_blank"
+              rel="noopener"
+              className="mb-1.5 flex items-center justify-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-[12.5px] font-medium text-foreground transition-colors hover:bg-muted"
+              title="How to use each screen, with screenshots (opens in a new tab)"
             >
-              <KeyRound className="h-3.5 w-3.5" aria-hidden />
-              Password
-            </button>
-            <button
-              onClick={logout}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-[12.5px] font-medium text-foreground transition-colors hover:bg-muted"
-              title="Sign out"
-            >
-              <LogOut className="h-3.5 w-3.5" aria-hidden />
-              Sign out
-            </button>
-          </div>
+              <BookOpen className="h-3.5 w-3.5" aria-hidden />
+              User guide
+            </a>
+            <div className="flex gap-1.5">
+              <button
+                onClick={() => setChangePwOpen(true)}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-[12.5px] font-medium text-foreground transition-colors hover:bg-muted"
+                title="Change password"
+              >
+                <KeyRound className="h-3.5 w-3.5" aria-hidden />
+                Password
+              </button>
+              <button
+                onClick={logout}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-[12.5px] font-medium text-foreground transition-colors hover:bg-muted"
+                title="Sign out"
+              >
+                <LogOut className="h-3.5 w-3.5" aria-hidden />
+                Sign out
+              </button>
+            </div>
+          </>
         ) : (
           <IntentLink
             href="/login"

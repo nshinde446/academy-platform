@@ -4,6 +4,7 @@ import { IntentLink } from "@/components/layout/intent-link";
 import { usePathname } from "next/navigation";
 import {
   BarChart3,
+  BookOpen,
   CalendarDays,
   CalendarOff,
   CalendarClock,
@@ -127,6 +128,16 @@ export function PortalSidebar({ onNavigate }: { onNavigate?: () => void }) {
           </div>
           <NotificationBell />
         </div>
+        <a
+          href="/documentation"
+          target="_blank"
+          rel="noopener"
+          className="mb-1.5 flex items-center justify-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-[12.5px] font-medium text-foreground transition-colors hover:bg-muted"
+          title="How to use each screen, with screenshots (opens in a new tab)"
+        >
+          <BookOpen className="h-3.5 w-3.5" aria-hidden />
+          User guide
+        </a>
         <div className="flex gap-1.5">
           <IntentLink
             href="/change-password"

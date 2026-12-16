@@ -6,6 +6,18 @@ import { withSentryConfig } from "@sentry/nextjs";
 const API_BASE_URL = process.env.API_BASE_URL ?? "http://localhost:8000";
 
 const nextConfig: NextConfig = {
+  // The user guide is a static page in public/documentation/ (built by
+  // scripts/kt/build_guide.py). Send the bare path to its index.html so the
+  // guide's relative img/ links resolve. The proxy still requires a session.
+  async redirects() {
+    return [
+      {
+        source: "/documentation",
+        destination: "/documentation/index.html",
+        permanent: false,
+      },
+    ];
+  },
   async rewrites() {
     return [
       {
