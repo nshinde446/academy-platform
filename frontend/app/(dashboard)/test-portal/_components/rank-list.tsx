@@ -395,7 +395,7 @@ export function RankList({
                 ))}
               </span>
             )}
-            {tieText && <span>Equal totals ranked by {tieText}.</span>}
+            {tieText && <span>Equal totals share the same rank; listed by {tieText}.</span>}
           </div>
         )}
         <div className="rounded-xl border ring-1 ring-foreground/10 overflow-hidden">

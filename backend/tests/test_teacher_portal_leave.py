@@ -150,10 +150,11 @@ async def test_cancel_keeps_record_as_cancelled(db_session: AsyncSession, seed_d
 
 # ── WOF accrual ──────────────────────────────────────────────────────────────
 
-async def test_wof_balance_accrues_extra_days(db_session: AsyncSession, seed_data):
+async def test_wof_balance_carries_forward(db_session: AsyncSession, seed_data):
     s = await _teacher_staff(db_session)
-    # Opening 9.0 as of 2026-08-26; September 2026 present = 28 → +4 over 24.
-    # (September is a fully-elapsed month; the running month is never accrued.)
+    # Opening 9.0 as of 2026-08-26 → carried into September. September is not
+    # set up in payroll, so Required Days = the wof_required_days setting (24):
+    # Current Month Leave 30 − 24 = 6; present 1–28, absent 29–30 → taken 2.
     db_session.add(TeacherWofOpening(
         teacher_id=s.linked_teacher_id, branch_id=BRANCH,
         opening_balance=9, as_of_date=date(2026, 8, 26),
@@ -165,11 +166,12 @@ async def test_wof_balance_accrues_extra_days(db_session: AsyncSession, seed_dat
         ))
     await db_session.flush()
 
-    bal = await wof_service.balance(db_session, s)
-    assert bal is not None
-    assert bal["opening"] == 9
-    assert bal["accrued"] == 4  # Sept: 28 present − 24
-    assert bal["balance"] == 13
+    bal = await wof_service.balance(db_session, s, today=date(2026, 10, 1))
+    assert bal is not None and bal["opening"] == 9
+    sept = bal["months"][0]
+    assert (sept["carry_forward"], sept["current_month"], sept["taken"], sept["remaining"])         == (9, 6, 2, 13)
+    # October is the running month: 13 carried + 31 − 24 = 7, nothing taken yet.
+    assert (bal["carry_forward"], bal["current_month"], bal["taken"], bal["remaining"])         == (13, 7, 0, 20)
 
 
 async def test_wof_none_when_not_seeded(db_session: AsyncSession, seed_data):
@@ -194,26 +196,30 @@ async def test_admin_set_and_get_quotas(db_session: AsyncSession, seed_data):
 async def test_admin_set_wof_opening_and_list(db_session: AsyncSession, seed_data):
     from app.modules.teacher_portal.services import leave_settings_service
     s = await _teacher_staff(db_session)
+    # Opening as of the end of last month → it is this month's Carry-Forward.
+    as_of = date.today().replace(day=1) - timedelta(days=1)
     await leave_settings_service.set_wof_opening(
         db_session, branch_id=BRANCH, teacher_id=s.linked_teacher_id,
-        opening_balance=9, as_of_date=date(2026, 8, 26), user_id=USER,
+        opening_balance=9, as_of_date=as_of, user_id=USER,
     )
     rows = await leave_settings_service.list_wof(db_session, BRANCH)
     mine = next(r for r in rows if r["emp_code"] == "91000")
-    assert mine["opening_balance"] == 9
-    assert mine["current_balance"] == 9  # no post-opening attendance → balance == opening
+    assert mine["opening_balance"] == 9 and mine["carry_forward"] == 9
+    assert mine["current_balance"] == round(
+        9 + mine["current_month"] + mine["worked_off_days"] - mine["taken"], 1)
 
 
 async def test_wof_report_xlsx(db_session: AsyncSession, seed_data):
-    """The WOF roster report lists seeded teachers with opening + current."""
+    """The leave balance roster lists each staff member's Leave Summary."""
     import io
     from openpyxl import load_workbook
     from app.modules.teacher_portal.services import leave_settings_service
 
     s = await _teacher_staff(db_session)
+    as_of = date.today().replace(day=1) - timedelta(days=1)
     await leave_settings_service.set_wof_opening(
         db_session, branch_id=BRANCH, teacher_id=s.linked_teacher_id,
-        opening_balance=9, as_of_date=date(2026, 8, 26), user_id=USER,
+        opening_balance=9, as_of_date=as_of, user_id=USER,
     )
     name, data, mime = await leave_settings_service.wof_report(
         db_session, branch_id=BRANCH, fmt="xlsx",
@@ -224,4 +230,6 @@ async def test_wof_report_xlsx(db_session: AsyncSession, seed_data):
     assert ws.cell(row=4, column=1).value == "Sr No"
     assert ws.cell(row=5, column=2).value == "Asha Rao"
     assert ws.cell(row=5, column=4).value == "MSA-Teachers"  # department
-    assert ws.cell(row=5, column=7).value == "9"  # WOF balance
+    assert ws.cell(row=5, column=5).value == f"9 (as of {as_of.isoformat()})"  # opening
+    assert ws.cell(row=5, column=6).value == "9"  # Carry-Forward into this month
+    assert ws.cell(row=4, column=11).value == "Remaining Balance"

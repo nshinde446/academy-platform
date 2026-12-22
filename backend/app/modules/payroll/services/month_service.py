@@ -511,11 +511,20 @@ async def change_lifecycle(
         await request_service.expire_covered(
             session, branch_id=branch_id, year=year, month=month, user_id=user_id
         )
+        # Freeze each staff member's leave carry-forward for this month
+        # (DOC-20261221 §1, point 4).
+        from app.modules.teacher_portal.services import wof_service
+
+        await wof_service.freeze_month(session, branch_id=branch_id, year=year, month=month)
     else:
         s.lifecycle = target
         s.updated_by = user_id
         await session.flush()
         if verb == "reopen":
+            # Its leave carry-forward figures become live again (DOC-20261221 §1).
+            from app.modules.teacher_portal.services import wof_service
+
+            await wof_service.unfreeze_month(session, branch_id=branch_id, year=year, month=month)
             # Recompute later months now that this one is editable again (§6).
             await _recompute_and_expire(
                 session, branch_id=branch_id, year=year, month=month, user_id=user_id

@@ -155,7 +155,7 @@ async def test_wof_leave_type_and_month_allowance(db_session: AsyncSession, seed
     bal = await leave_service.balance(db_session, s.id, today.year)
     assert "wof" in [t["leave_type"] for t in bal["types"]]
     wm = bal["wof_month"]
-    assert wm["set_up"] is True and wm["allowance"] == 2
+    assert wm["set_up"] is True and wm["current_month"] == 2 and wm["remaining"] == 2
 
     start = today + timedelta(days=1)
     if (start + timedelta(days=2)).month != today.month:

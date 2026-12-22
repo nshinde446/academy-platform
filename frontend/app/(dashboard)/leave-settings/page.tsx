@@ -21,7 +21,12 @@ interface WofRow {
   department: string | null;
   opening_balance: number | null;
   as_of_date: string | null;
-  accrued: number | null;
+  // This month's Leave Summary (DOC-20261221 §1).
+  carry_forward: number | null;
+  current_month: number | null;
+  worked_off_days: number | null;
+  total_available: number | null;
+  taken: number | null;
   current_balance: number | null;
 }
 
@@ -115,7 +120,7 @@ export default function LeaveSettingsPage() {
         { responseType: "blob" },
       );
       const disp = res.headers["content-disposition"] as string | undefined;
-      const fname = disp?.match(/filename="?([^"]+)"?/)?.[1] ?? `WOF_Balance.${fmt}`;
+      const fname = disp?.match(/filename="?([^"]+)"?/)?.[1] ?? `Leave_Balance_Report.${fmt}`;
       const url = window.URL.createObjectURL(res.data as Blob);
       const a = document.createElement("a");
       a.href = url;
@@ -188,7 +193,14 @@ export default function LeaveSettingsPage() {
       <Card>
         <CardContent className="flex flex-col gap-3 pt-5">
           <div className="flex flex-wrap items-end justify-between gap-3">
-            <h2 className="text-sm font-semibold">Weekly-Off balances</h2>
+            <div>
+              <h2 className="text-sm font-semibold">Leave balances · carry-forward</h2>
+              <p className="text-xs text-muted-foreground">
+                Opening Balance = leave carried in from before the software. Each month: Carry-Forward +
+                Current Month (days − required days) + holidays worked − leave taken = Remaining, which
+                carries to next month. Editing an opening changes only months not closed in payroll.
+              </p>
+            </div>
             <div className="flex flex-wrap items-end gap-2">
               <div className="flex flex-col gap-1">
                 <Label htmlFor="wofdept" className="text-xs">Department</Label>
@@ -219,8 +231,10 @@ export default function LeaveSettingsPage() {
                   <TableHead>Code</TableHead>
                   <TableHead>Department</TableHead>
                   <TableHead>Opening</TableHead>
-                  <TableHead className="text-right">Earned</TableHead>
-                  <TableHead className="text-right">Current balance</TableHead>
+                  <TableHead className="text-right">Carry-Forward</TableHead>
+                  <TableHead className="text-right">This month</TableHead>
+                  <TableHead className="text-right">Taken</TableHead>
+                  <TableHead className="text-right">Remaining</TableHead>
                   <TableHead />
                 </TableRow>
               </TableHeader>
@@ -235,8 +249,17 @@ export default function LeaveSettingsPage() {
                         value={openings[r.staff_id] ?? ""}
                         onChange={(e) => setOpenings((o) => ({ ...o, [r.staff_id]: e.target.value }))} />
                     </TableCell>
-                    <TableCell className="text-right">{r.accrued ?? "—"}</TableCell>
-                    <TableCell className="text-right font-medium">{r.current_balance ?? "—"}</TableCell>
+                    <TableCell className="text-right">{r.carry_forward ?? "—"}</TableCell>
+                    <TableCell className="text-right">
+                      {r.current_month ?? "—"}
+                      {r.worked_off_days ? <span className="text-xs text-muted-foreground"> +{r.worked_off_days}</span> : null}
+                    </TableCell>
+                    <TableCell className="text-right">{r.taken ?? "—"}</TableCell>
+                    <TableCell
+                      className={`text-right font-medium ${(r.current_balance ?? 0) < 0 ? "text-destructive" : ""}`}
+                    >
+                      {r.current_balance ?? "—"}
+                    </TableCell>
                     <TableCell className="text-right">
                       {canEdit && (
                         <Button size="sm" variant="outline" onClick={() => saveWof(r)}>Save</Button>

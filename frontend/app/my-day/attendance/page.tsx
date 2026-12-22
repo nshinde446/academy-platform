@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import apiClient, { apiErrorMessage } from "@/services/api-client";
+import type { LeaveBalance } from "../_components/leave-summary";
 import { fineLabel, type FineDecision } from "@/lib/late-arrival";
 
 interface Row {
@@ -78,7 +79,7 @@ export default function PortalAttendancePage() {
   const [month, setMonth] = useState(now.getMonth() + 1);
   const [view, setView] = useState<"table" | "grid">("table");
   const [data, setData] = useState<AttendanceData | null>(null);
-  const [wof, setWof] = useState<{ balance: number; opening: number; accrued: number; opening_as_of: string } | null>(null);
+  const [wof, setWof] = useState<LeaveBalance | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -103,7 +104,7 @@ export default function PortalAttendancePage() {
 
   useEffect(() => {
     apiClient
-      .get<typeof wof>("/api/v1/me/wof")
+      .get<LeaveBalance | null>("/api/v1/me/wof")
       .then((r) => setWof(r.data))
       .catch(() => setWof(null));
   }, []);
@@ -148,12 +149,16 @@ export default function PortalAttendancePage() {
         </div>
       </div>
 
-      {/* Weekly-off / banked-leave balance (accrues when present > required/month) */}
+      {/* Leave carry-forward balance (DOC-20261221 §1); the full summary is on the Leave page. */}
       {wof && (
         <div className="rounded-md border bg-primary/5 px-4 py-3">
-          <div className="text-sm font-semibold">Weekly Offs / Leave balance: {wof.balance}</div>
+          <div className="text-sm font-semibold">
+            Leave balance:{" "}
+            <span className={wof.remaining < 0 ? "text-destructive" : ""}>{wof.remaining}</span>
+          </div>
           <div className="text-xs text-muted-foreground">
-            Opening {wof.opening} (as of {ddmmyyyy(wof.opening_as_of)}) + {wof.accrued} earned since.
+            Carry-Forward {wof.carry_forward} + This month {wof.current_month}
+            {wof.worked_off_days ? ` + Holidays worked ${wof.worked_off_days}` : ""} − Taken {wof.taken}
           </div>
         </div>
       )}

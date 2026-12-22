@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/toast";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import apiClient, { apiErrorMessage } from "@/services/api-client";
+import { LeaveSummary, type LeaveBalance } from "../_components/leave-summary";
 
 type Status = "pending" | "approved" | "rejected" | "cancelled";
 
@@ -34,25 +35,15 @@ interface TypeBalance {
   available: number | null;
 }
 
-/** This month's WOF allowance for WOF/LEAVE (DOC-20261212 §2/§3). */
+/** What is left for WOF/LEAVE this month: the leave balance (carry-forward
+ *  included, DOC-20261221 §1) minus WOF/LEAVE already planned. */
 interface WofMonth {
   year: number;
   month: number;
   set_up: boolean;
-  days_in_month: number;
-  required_days: number | null;
-  allowance: number | null;
-  used: number;
+  remaining: number | null;
   planned: number;
   left: number | null;
-}
-
-interface Wof {
-  opening: number;
-  opening_as_of: string;
-  accrued: number;
-  balance: number;
-  required_days: number;
 }
 
 const TYPE_LABEL: Record<string, string> = {
@@ -90,7 +81,7 @@ export default function PortalLeavePage() {
 
   const [balance, setBalance] = useState<TypeBalance[]>([]);
   const [leaves, setLeaves] = useState<Leave[]>([]);
-  const [wof, setWof] = useState<Wof | null>(null);
+  const [wof, setWof] = useState<LeaveBalance | null>(null);
   const [wofMonth, setWofMonth] = useState<WofMonth | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -122,7 +113,7 @@ export default function PortalLeavePage() {
           }),
           // WOF is a "today" balance, not year-scoped. Tolerate its failure so a
           // WOF hiccup never blanks the whole Leave page.
-          apiClient.get<Wof | null>("/api/v1/me/wof").catch(() => ({ data: null as Wof | null })),
+          apiClient.get<LeaveBalance | null>("/api/v1/me/wof").catch(() => ({ data: null as LeaveBalance | null })),
         ]);
         if (on) {
           setBalance(bal.data.types);
@@ -188,8 +179,8 @@ export default function PortalLeavePage() {
         </p>
       </div>
 
-      {/* Balances: the yearly leave allowances, then the separate banked Weekly-Off
-          balance — grouped so a teacher sees every entitlement in one place. */}
+      {/* Balances: the yearly leave allowances, then the monthly leave
+          carry-forward summary — every entitlement in one place. */}
       <section className="flex flex-col gap-3">
         <div className="flex flex-col gap-0.5">
           <h2 className="text-sm font-semibold">Leave balances ({fYear})</h2>
@@ -208,18 +199,19 @@ export default function PortalLeavePage() {
                 <CardContent className="pt-4">
                   <div className="text-sm font-semibold">{TYPE_LABEL[b.leave_type] ?? b.leave_type}</div>
                   {isWof ? (
-                    wofMonth?.set_up && wofMonth.left !== null ? (
+                    wofMonth && wofMonth.left !== null ? (
                       <>
-                        <div className="mt-1 text-2xl font-bold">{wofMonth.left}</div>
+                        <div className={`mt-1 text-2xl font-bold ${wofMonth.left < 0 ? "text-destructive" : ""}`}>
+                          {wofMonth.left}
+                        </div>
                         <div className="text-xs text-muted-foreground">
-                          WOF left this month · {wofMonth.allowance} allowed ({wofMonth.days_in_month} −{" "}
-                          {wofMonth.required_days}) · Used {wofMonth.used} · Planned {wofMonth.planned}
+                          Leave balance {wofMonth.remaining} · Planned {wofMonth.planned}
                         </div>
                       </>
                     ) : (
                       <>
                         <div className="mt-1 text-lg font-semibold text-muted-foreground">Not set</div>
-                        <div className="text-xs text-muted-foreground">This month’s days are not set up yet.</div>
+                        <div className="text-xs text-muted-foreground">No leave balance yet.</div>
                       </>
                     )
                   ) : isLwp ? (
@@ -246,35 +238,8 @@ export default function PortalLeavePage() {
           })}
         </div>
 
-        {/* Weekly-Off (comp) balance — a different kind of entitlement, earned by
-            working extra days. Surfaced here so it isn't missed; the day-by-day
-            detail lives on the Attendance screen. */}
-        <Card className="border-l-4 border-l-primary">
-          <CardContent className="flex flex-wrap items-center justify-between gap-3 pt-4">
-            <div className="min-w-0">
-              <div className="text-sm font-semibold">Weekly-Off balance · earned</div>
-              <p className="text-xs text-muted-foreground">
-                Off-days you’ve banked by working weekends or extra days. This is separate from the
-                leave allowances above — open your Attendance page for the full day-by-day history.
-              </p>
-            </div>
-            <div className="shrink-0 text-right">
-              {wof ? (
-                <>
-                  <div className="text-2xl font-bold">{wof.balance}</div>
-                  <div className="text-xs text-muted-foreground">
-                    Opening {wof.opening} + Earned {wof.accrued}
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div className="text-lg font-semibold text-muted-foreground">Not set</div>
-                  <div className="text-xs text-muted-foreground">No opening balance yet</div>
-                </>
-              )}
-            </div>
-          </CardContent>
-        </Card>
+        {/* Leave carry-forward summary (DOC-20261221 §1.4). */}
+        <LeaveSummary balance={wof} />
       </section>
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,22rem)_1fr]">

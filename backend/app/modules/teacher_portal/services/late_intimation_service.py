@@ -18,6 +18,12 @@ DOC-20261212 §4 made it flexible and added Early Leave:
   after arrival" to HR). Past days are closed.
 - One notice per person per day per kind; submitting again updates it. It can
   be edited or cancelled until the day is over.
+
+DOC-20261221 §2 adds a backdated window for **late arrival**: a reason can be
+submitted for any of the last ``LATE_BACKDATE_DAYS`` (7) calendar days —
+Sundays and holidays included — with the actual arrival time. Today − 7 is the
+last allowed date. Early-leave notices keep the today-or-later rule. A
+backdated notice never removes a fine; HR keeps or waives it as before.
 - Not on a day already covered by a pending/approved full-day leave.
 """
 
@@ -41,6 +47,7 @@ from app.modules.staff.models.staff_models import Department, Staff
 from app.modules.teacher_portal.services import admin_notify, leave_service
 
 MAX_DAYS_AHEAD = 30
+LATE_BACKDATE_DAYS = 7  # DOC-20261221 §2: calendar days, today − 7 is the last allowed date
 REASON_MIN, REASON_MAX = 3, 300
 UPCOMING_DAYS = 14
 
@@ -143,15 +150,22 @@ async def submit(
     now = await _now_local(session, s.branch_id)
     today = now.date()
     if day < today:
-        raise HTTPException(
-            status_code=422,
-            detail="A reason can be given only on the day itself — that day is over.")
+        if kind != LATE_ARRIVAL:
+            raise HTTPException(
+                status_code=422,
+                detail="An early leave can be informed only on the day itself — that day is over.")
+        if day < today - timedelta(days=LATE_BACKDATE_DAYS):
+            raise HTTPException(
+                status_code=422,
+                detail=(f"A late arrival reason can be given for the last "
+                        f"{LATE_BACKDATE_DAYS} days only."))
     if day > today + timedelta(days=MAX_DAYS_AHEAD):
         raise HTTPException(
             status_code=422, detail=f"You can inform at most {MAX_DAYS_AHEAD} days ahead.")
 
-    # Late and forgot to inform? The reason can still be given the same day.
-    row = await _day_row(session, s, day) if day == today else None
+    # Late and forgot to inform? The reason can still be given the same day,
+    # or up to LATE_BACKDATE_DAYS later (DOC-20261221 §2).
+    row = await _day_row(session, s, day) if day <= today else None
     after_arrival = (kind == LATE_ARRIVAL and row is not None and row.first_in is not None)
 
     for lv in await leave_service._own_leaves(session, s):
@@ -195,6 +209,9 @@ async def submit(
     if kind == EARLY_LEAVE:
         verb = "is leaving early" if day == today else "will leave early"
         message = f"Staff {_name(s)} {verb} {when} at {at}{updated}. Reason: {reason}"
+    elif day < today:
+        message = (f"Staff {_name(s)} gave a reason for arriving late {when} "
+                   f"(arrived {at}){updated}: {reason}")
     elif after_arrival:
         message = (f"Staff {_name(s)} gave a reason for arriving late today"
                    f"{updated}: {reason}")

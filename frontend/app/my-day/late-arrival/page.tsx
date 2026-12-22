@@ -14,6 +14,7 @@ import {
   DECISION_CHIP,
   DECISION_LABEL,
   KIND_LABEL,
+  LATE_BACKDATE_DAYS,
   MAX_DAYS_AHEAD,
   REASON_MAX,
   addDays,
@@ -37,8 +38,8 @@ function noticeTime(n: LateArrivalNotice): string {
 }
 
 // Staff portal → Late Arrival / Early Leave (Prior Intimation spec §2,
-// DOC-20261212 §4). Tell the office you'll be late — in advance, or any time
-// during the day if you forgot — or that you are leaving early: date, time and
+// DOC-20261212 §4, DOC-20261221 §2). Tell the office you'll be late — in
+// advance, or up to 7 days later if you forgot — or that you are leaving early: date, time and
 // a required reason. The admin is notified straight away. A late fine still
 // applies by the normal rules; HR sees your reason and decides to keep or waive.
 export default function LateArrivalPage() {
@@ -76,8 +77,11 @@ export default function LateArrivalPage() {
   }, [tick, router]);
 
   const existing =
-    data?.upcoming.find((n) => n.date === date && noticeKind(n) === kind) ?? null;
+    [...(data?.upcoming ?? []), ...(data?.past ?? [])].find(
+      (n) => n.date === date && noticeKind(n) === kind,
+    ) ?? null;
   const early = kind === "EARLY_LEAVE";
+  const backdated = !early && date < today;
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -122,8 +126,8 @@ export default function LateArrivalPage() {
         <div>
           <h1 className="text-xl font-semibold leading-tight">Late Arrival &amp; Early Leave</h1>
           <p className="text-sm text-muted-foreground">
-            Running late or leaving early? Let the office know — in advance, or any time
-            during the day if you forgot. Need the whole day off?{" "}
+            Running late or leaving early? Let the office know — in advance, or for a
+            late arrival you forgot to report, up to {LATE_BACKDATE_DAYS} days later. Need the whole day off?{" "}
             <Link href="/my-day/leave" className="underline">Apply for leave</Link> instead.
           </p>
         </div>
@@ -154,11 +158,15 @@ export default function LateArrivalPage() {
               </div>
               <div className="flex flex-col gap-2">
                 <Label htmlFor="la_date">Date</Label>
-                <Input id="la_date" type="date" min={today} max={addDays(today, MAX_DAYS_AHEAD)}
+                <Input id="la_date" type="date"
+                  min={early ? today : addDays(today, -LATE_BACKDATE_DAYS)}
+                  max={addDays(today, MAX_DAYS_AHEAD)}
                   value={date} onChange={(e) => setDate(e.target.value)} required />
               </div>
               <div className="flex flex-col gap-2">
-                <Label htmlFor="la_time">{early ? "Leaving time" : "Arrival time"}</Label>
+                <Label htmlFor="la_time">
+                  {early ? "Leaving time" : backdated ? "Late arrival time" : "Arrival time"}
+                </Label>
                 <Input id="la_time" type="time" value={time}
                   onChange={(e) => setTime(e.target.value)} required />
               </div>
@@ -188,7 +196,7 @@ export default function LateArrivalPage() {
               <p className="text-xs text-muted-foreground">
                 {early
                   ? "The office is told when you leave and why."
-                  : "Late and forgot to inform? You can still give the reason today. A late fine still applies as per the rules; HR sees your reason and decides whether to keep or waive it."}
+                  : `Late and forgot to inform? Pick the date — today or up to ${LATE_BACKDATE_DAYS} days back — and enter the time you arrived. A late fine still applies as per the rules; HR sees your reason and decides whether to keep or waive it.`}
               </p>
               <Button type="submit" disabled={submitting}>
                 {submitting ? "Sending…" : existing ? "Update notice" : "Inform office"}

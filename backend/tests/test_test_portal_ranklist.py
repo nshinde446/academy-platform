@@ -84,13 +84,14 @@ async def test_ranklist_tie_aware_and_subject_columns(db_session, seed_data):
     test, chem, st = await _setup(db_session, seed_data)
     rl = await test_service.get_ranklist(db_session, test.id, seed_data["branch_a"].id)
 
-    # A and B tie on 130; DOC-20261212 §7.1 breaks it on the PCM order
-    # (Maths → Physics → Chemistry; no Maths here): A has more Physics (70 > 65).
+    # A and B tie on 130 → both Rank 1 and the next is Rank 3 (DOC-20261221
+    # §3.1). The PCM order (no Maths here) only decides who is listed first:
+    # A has more Physics (70 > 65).
     by_prn = {r["prn"]: r for r in rl["ranked"]}
     assert rl["tie_break"] == {"stream": "PCM", "order": ["Physics", "Chemistry"]}
     assert [r["prn"] for r in rl["ranked"]] == ["PRNA", "PRNB", "PRNC", "PRND"]
     assert by_prn["PRNA"]["rank"] == 1
-    assert by_prn["PRNB"]["rank"] == 2
+    assert by_prn["PRNB"]["rank"] == 1
     assert by_prn["PRNC"]["rank"] == 3
     assert by_prn["PRND"]["rank"] == 4
     # One test for two batches (§7.2/§7.3): each row names its batch + colour.
@@ -123,7 +124,7 @@ async def test_ranklist_exports_carry_subject_columns(db_session, seed_data):
 
     # Multi-batch: a Batch column, and the tie-break rule is printed.
     assert "<th>Batch</th>" in html
-    assert "Equal totals: ranked by Physics, then Chemistry (PCM)." in html
+    assert "Equal totals share the same rank; listed by Physics, then Chemistry (PCM)." in html
 
     xlsx = ranklist_export.ranklist_xlsx(brand="Matrix Science Academy", ranklist=rl)
     assert xlsx[:2] == b"PK"  # a real .xlsx (zip) came back
@@ -169,8 +170,8 @@ async def test_student_history_has_subject_breakdown(db_session, seed_data):
 
 
 def test_tie_break_plan_and_key():
-    """§7.1: PCB = Biology → Physics → Chemistry / Maths; Botany + Zoology count
-    as Biology; equal on everything = same rank."""
+    """DOC-20261221 §3.2: PCB = Biology → Physics → Chemistry, PCM = Maths →
+    Physics → Chemistry; Botany + Zoology count as Biology."""
     pcb = test_service.tie_break_plan(["Physics", "Chemistry", "Botany", "Zoology"])
     assert pcb == {"stream": "PCB", "order": ["Biology", "Physics", "Chemistry"]}
     pcm = test_service.tie_break_plan(["Mathematics", "Physics", "Chemistry"])
@@ -183,3 +184,33 @@ def test_tie_break_plan_and_key():
     c = test_service.tie_break_key(200, {"Mathematics": 80, "Physics": None,
                                          "Chemistry": 60}, pcm["order"])
     assert c == (200.0, 80.0, 0.0, 60.0)  # absent in a subject counts as 0
+
+
+def _rank_rows(rows):
+    """Run the real ranking step on (name, {subject: marks}) rows."""
+    order = test_service.tie_break_plan(list(rows[0][1]))["order"]
+    return test_service.rank_order([
+        (n, n, test_service.tie_break_key(sum(m.values()), m, order)) for n, m in rows
+    ])
+
+
+def test_doc_20261221_worked_examples():
+    """§3.3 PCM and §3.4 PCB examples exactly as printed in the document."""
+    pcm = [
+        ("Student C", {"Maths": 85, "Physics": 80, "Chemistry": 75}),
+        ("Student D", {"Maths": 80, "Physics": 75, "Chemistry": 70}),
+        ("Student A", {"Maths": 90, "Physics": 80, "Chemistry": 70}),
+        ("Student B", {"Maths": 85, "Physics": 85, "Chemistry": 70}),
+    ]
+    assert _rank_rows(pcm) == [("Student A", 1), ("Student B", 1),
+                               ("Student C", 1), ("Student D", 4)]
+    pcb = [
+        ("Student R", {"Biology": 80, "Physics": 75, "Chemistry": 72}),
+        ("Student Q", {"Biology": 88, "Physics": 82, "Chemistry": 70}),
+        ("Student P", {"Biology": 92, "Physics": 78, "Chemistry": 70}),
+    ]
+    assert _rank_rows(pcb) == [("Student P", 1), ("Student Q", 1), ("Student R", 3)]
+    # Point 6: equal on every subject → same rank, alphabetical by name.
+    same = [("zara", {"Maths": 50, "Physics": 50, "Chemistry": 50}),
+            ("Aman", {"Maths": 50, "Physics": 50, "Chemistry": 50})]
+    assert _rank_rows(same) == [("Aman", 1), ("zara", 1)]

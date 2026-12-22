@@ -78,12 +78,12 @@ async def _active_staff(
 
 
 async def list_wof(session: AsyncSession, branch_id: uuid.UUID) -> list[dict]:
-    """Every active staff member (all departments) with their WOF opening and
-    live balance."""
+    """Every active staff member (all departments) with their Opening Balance
+    and this month's Leave Summary (DOC-20261221 §1)."""
     out: list[dict] = []
     for s, dept in await _active_staff(session, branch_id):
         o = await wof_service.opening_for(session, s)
-        bal = await wof_service.balance(session, s) if o is not None else None
+        bal = await wof_service.balance(session, s)
         out.append({
             "staff_id": str(s.id),
             "teacher_id": str(s.linked_teacher_id) if s.linked_teacher_id else None,
@@ -92,8 +92,12 @@ async def list_wof(session: AsyncSession, branch_id: uuid.UUID) -> list[dict]:
             "department": dept,
             "opening_balance": float(o.opening_balance) if o else None,
             "as_of_date": o.as_of_date.isoformat() if o else None,
-            "accrued": bal["accrued"] if bal else None,
-            "current_balance": bal["balance"] if bal else None,
+            "carry_forward": bal["carry_forward"] if bal else None,
+            "current_month": bal["current_month"] if bal else None,
+            "worked_off_days": bal["worked_off_days"] if bal else None,
+            "total_available": bal["total_available"] if bal else None,
+            "taken": bal["taken"] if bal else None,
+            "current_balance": bal["remaining"] if bal else None,
         })
     out.sort(key=lambda r: ((r["department"] or "").lower(), r["name"].lower()))
     return out
@@ -135,15 +139,17 @@ async def set_wof_opening(
 
 # ── WOF roster report (PDF / Excel) ──────────────────────────────────────────
 
-_WOF_HEADERS = ["Sr No", "Name", "Code", "Department", "Opening", "Earned", "WOF Balance", "As of"]
+_WOF_HEADERS = ["Sr No", "Name", "Code", "Department", "Opening", "Carry-Forward",
+                "Current Month", "Holidays Worked", "Total Available", "Leave Taken",
+                "Remaining Balance"]
 
 
 async def wof_report(
     session: AsyncSession, *, branch_id: uuid.UUID, fmt: str
 ) -> tuple[str, bytes, str]:
-    """A roster of every staff member's Weekly-Off balance — opening + earned +
-    current — as PDF or Excel (the system-generated equivalent of the client's
-    'WOF Till …' sheet)."""
+    """A roster of every staff member's leave balance for the running month —
+    Carry-Forward + Current Month (+ Holidays Worked) − Leave Taken =
+    Remaining (DOC-20261221 §1) — as PDF or Excel."""
     from app.core.config.settings import get_settings
     from app.modules.attendance.services import staff_export_service as ex
     from app.modules.attendance.services.daily_service import branch_timezone
@@ -152,21 +158,24 @@ async def wof_report(
         raise HTTPException(status_code=422, detail="fmt must be pdf or xlsx")
 
     rows = await list_wof(session, branch_id)
-    # Only staff with a seeded opening have a balance to report.
+    # Only staff with a balance to report (an Opening or a set-up month).
     rows = [r for r in rows if r["current_balance"] is not None]
     brand = get_settings().ACADEMY_BRAND_NAME
     gen = ex.generated_stamp(await branch_timezone(session, branch_id))
 
+    def num(v) -> str:
+        return "—" if v is None else f"{v:g}"
+
     def cells(i: int, r: dict) -> list[str]:
-        opening = r["opening_balance"] or 0
-        earned = r["accrued"] or 0
+        opening = "—" if r["opening_balance"] is None else (
+            f"{r['opening_balance']:g} (as of {r['as_of_date']})")
         return [
-            str(i), r["name"], r["emp_code"] or "—", r["department"] or "—",
-            f"{opening:g}", f"{earned:g}", f"{r['current_balance']:g}",
-            r["as_of_date"] or "—",
+            str(i), r["name"], r["emp_code"] or "—", r["department"] or "—", opening,
+            num(r["carry_forward"]), num(r["current_month"]), num(r["worked_off_days"]),
+            num(r["total_available"]), num(r["taken"]), num(r["current_balance"]),
         ]
 
-    base = "WOF_Balance_Report"
+    base = "Leave_Balance_Report"
     if fmt == "xlsx":
         from openpyxl import Workbook
         from openpyxl.styles import Font
@@ -174,10 +183,10 @@ async def wof_report(
 
         wb = Workbook()
         ws = wb.active
-        ws.title = "WOF Balance"
+        ws.title = "Leave Balance"
         ws["A1"] = brand
         ws["A1"].font = Font(bold=True, size=14)
-        ws["A2"] = "Weekly-Off / Leave Balance — All Staff"
+        ws["A2"] = "Leave Balance (Carry-Forward) — All Staff"
         ws["A2"].font = Font(bold=True, size=12)
         head = 4
         for c, h in enumerate(_WOF_HEADERS, start=1):
@@ -185,7 +194,7 @@ async def wof_report(
         for i, r in enumerate(rows, start=1):
             for c, val in enumerate(cells(i, r), start=1):
                 ws.cell(row=head + i, column=c, value=val)
-        for c, w in enumerate((6, 26, 10, 18, 9, 9, 12, 12), start=1):
+        for c, w in enumerate((6, 26, 10, 18, 22, 13, 13, 15, 14, 12, 16), start=1):
             ws.column_dimensions[get_column_letter(c)].width = w
         return f"{base}.xlsx", ex._xlsx_bytes(wb), \
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -195,9 +204,9 @@ async def wof_report(
         "<tr>" + "".join(f"<td class='c'>{ex._esc(v)}</td>" for v in cells(i, r)) + "</tr>"
         for i, r in enumerate(rows, start=1)
     )
-    empty = "" if rows else "<p class='sub'>No WOF balances seeded yet.</p>"
+    empty = "" if rows else "<p class='sub'>No leave balances yet.</p>"
     doc = (
-        f"<h1>{ex._esc(brand)} — Weekly-Off / Leave Balance</h1>"
+        f"<h1>{ex._esc(brand)} — Leave Balance (Carry-Forward)</h1>"
         f"<p class='sub'>All staff · {len(rows)} shown</p>"
         f"<table><tr>{ths}</tr>{body}</table>{empty}"
     )
