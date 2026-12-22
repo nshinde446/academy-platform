@@ -181,15 +181,17 @@ async def apply_leave(
                 detail=(f"Not enough {leave_type} balance "
                         f"({bal['available']:g} left). Apply Leave Without Pay instead."),
             )
-    # WOF/LEAVE inside the running month can't exceed what is left of its
-    # WOF allowance (other months: checked when they are set up / marked).
+    # WOF/LEAVE inside the running month can't exceed the leave balance left
+    # (carry-forward included, DOC-20261221 §1); other months are checked when
+    # they come round.
     if leave_type == "wof":
         wm = await _wof_month(session, s)
         if wm["left"] is not None and (start_date.year, start_date.month) == (wm["year"], wm["month"]):
             if days > wm["left"]:
+                left = max(0.0, wm["left"])
                 raise HTTPException(
                     status_code=422,
-                    detail=(f"Only {wm['left']:g} WOF left this month. "
+                    detail=(f"Only {left:g} WOF left in your leave balance. "
                             "Apply another leave type for the rest."),
                 )
 
@@ -281,16 +283,16 @@ async def balance(session: AsyncSession, staff_id: uuid.UUID, year: int) -> dict
 
 
 async def _wof_month(session: AsyncSession, s: Staff) -> dict:
-    """This month's WOF allowance for the WOF/LEAVE card (DOC-20261212 §2/§3):
-    allowance = Total − Required days, used = absences already shown as WOF,
-    planned = pending/approved WOF/LEAVE days still ahead this month."""
+    """The Leave Summary for the WOF/LEAVE card (DOC-20261221 §1.4):
+    Carry-Forward + Current Month Leave (+ Holidays Worked) = Total Available,
+    − Leave Taken = Remaining. ``planned`` = pending/approved WOF/LEAVE days
+    still ahead this month; ``left`` = Remaining − planned, the most WOF/LEAVE
+    that can still be applied for this month (None when there is no balance)."""
     from app.modules.attendance.services import staff_wof_service
+    from app.modules.teacher_portal.services import wof_service
 
     today = await staff_wof_service._today(session, s.branch_id)
-    info = (await staff_wof_service.month_summary(
-        session, branch_id=s.branch_id, staff=[s], year=today.year, month=today.month,
-        today=today,
-    ))[s.id]
+    bal = await wof_service.balance(session, s, today=today)
     planned = 0.0
     month_end = date(today.year + (today.month == 12), today.month % 12 + 1, 1) - timedelta(days=1)
     for lv in await _own_leaves(session, s):
@@ -299,15 +301,13 @@ async def _wof_month(session: AsyncSession, s: Staff) -> dict:
         lo, hi = max(lv.start_date, today), min(lv.end_date, month_end)
         if lo <= hi:
             planned += 0.5 if lv.half_day else float((hi - lo).days + 1)
-    used = len(info["wof_dates"])
-    # Fixed weekly offs (if any) already use part of Total − Required.
-    allowance = info.get("absence_allowance") if info["set_up"] else None
-    return {
-        "year": today.year, "month": today.month, "set_up": info["set_up"],
-        "days_in_month": info["days_in_month"], "required_days": info["required"],
-        "allowance": allowance, "used": used, "planned": planned,
-        "left": None if allowance is None else max(0.0, allowance - used - planned),
-    }
+    keys = ("set_up", "required_days", "carry_forward", "current_month", "worked_off_days",
+            "total_available", "taken", "remaining")
+    out = {"year": today.year, "month": today.month, "planned": planned}
+    out.update({k: (bal[k] if bal else None) for k in keys})
+    out["set_up"] = bool(bal and bal["set_up"])
+    out["left"] = None if bal is None else round(bal["remaining"] - planned, 1)
+    return out
 
 
 async def my_leaves(

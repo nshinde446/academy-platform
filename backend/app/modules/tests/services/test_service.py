@@ -1287,17 +1287,16 @@ async def _subject_columns(session: AsyncSession, test) -> tuple[list, dict]:
     return subjects, by_student
 
 
-# ── Rank list tie-breakers + batch display (Feature Spec DOC-20261212 §7) ─────
+# ── Rank list tie-breakers + batch display (DOC-20261212 §7, DOC-20261221 §3) ─
 
 # Light tints, one per batch, readable with dark text in the UI, PDF and Excel.
 BATCH_COLORS = ["#DBEAFE", "#FDE68A", "#BBF7D0", "#FBCFE8", "#DDD6FE",
                 "#FED7AA", "#A5F3FC", "#E5E7EB"]
 
+# Display order for equal totals (DOC-20261221 §3.2). It never changes the rank.
 _TIE_ORDER = {
     "PCM": ["Maths", "Physics", "Chemistry"],
-    # "Maths / Chemistry" in the spec: Chemistry first (the PCB third subject),
-    # then Maths for a PCMB student if still tied.
-    "PCB": ["Biology", "Physics", "Chemistry", "Maths"],
+    "PCB": ["Biology", "Physics", "Chemistry"],
 }
 
 
@@ -1316,8 +1315,8 @@ def _subject_family(name: str) -> str | None:
 
 def tie_break_plan(subject_names: list[str]) -> dict:
     """Which stream the test is (PCB when it has any Biology subject, else
-    PCM) and the subject order checked when totals are equal — only subjects
-    the test actually has."""
+    PCM) and the subject order that decides who is listed first when totals
+    are equal — only subjects the test actually has."""
     families = {f for f in map(_subject_family, subject_names) if f}
     stream = "PCB" if "Biology" in families else "PCM"
     return {"stream": stream, "order": [f for f in _TIE_ORDER[stream] if f in families]}
@@ -1334,9 +1333,22 @@ def tie_break_key(total: float, subject_marks: dict, order: list[str]) -> tuple:
     return (float(total or 0), *[fam.get(f, 0.0) for f in order])
 
 
+def rank_order(entries: list[tuple]) -> list[tuple]:
+    """``entries`` = (id, name, tie_break_key). Returns (id, rank) in display
+    order. Rank (DOC-20261221 §3.1): the same total gets the same rank and the
+    next rank skips the tied positions (1, 1, 1, 4). Display order (§3.2):
+    equal totals are listed by the key's subject marks, higher first; still
+    equal → alphabetical by name (point 6). The order never changes a rank."""
+    rows = sorted(entries, key=lambda e: (e[1] or "").lower())
+    rows.sort(key=lambda e: e[2], reverse=True)
+    totals = [e[2][0] for e in rows]
+    return [(e[0], 1 + sum(1 for t in totals if t > e[2][0])) for e in rows]
+
+
 async def get_ranklist(session: AsyncSession, test_id: uuid.UUID, branch_id: uuid.UUID) -> dict:
     """The rank list (spec Section 3): appeared students highest→lowest with
-    tie-aware ranks (same total → same rank, next rank skips the tied positions),
+    competition ranks (same total → same rank, next rank skips the tied
+    positions; DOC-20261221 §3.1),
     absentees grouped at the bottom, unmatched rows returned separately. Per-subject
     columns are included for the per-subject flow. Computed on the fly from
     StudentMark (+ TestSubjectMark) so it's always in sync."""
@@ -1411,23 +1423,18 @@ async def get_ranklist(session: AsyncSession, test_id: uuid.UUID, branch_id: uui
             "batch_color": b["color"] if b else None,
         }
 
-    # Rank (§7.1): higher total first; equal totals are separated by the
-    # subject order of the stream (PCM: Maths → Physics → Chemistry; PCB:
-    # Biology → Physics → Chemistry / Maths). Students equal on everything
-    # share a rank and the next rank skips the tied positions.
+    # Same total → same rank; the stream's subject order (PCM: Maths →
+    # Physics → Chemistry; PCB: Biology → Physics → Chemistry) only decides
+    # who is listed first (DOC-20261221 §3, see rank_order).
     plan = tie_break_plan([sub["subject_name"] for sub in subjects])
-    appeared = [m for m in marks if not m.is_absent]
-    keys = {
-        m.student_id: tie_break_key(m.marks_obtained, subject_marks.get(m.student_id, {}),
-                                    plan["order"])
-        for m in appeared
-    }
-    appeared.sort(key=lambda m: students.get(m.student_id, ("",))[0])
-    appeared.sort(key=lambda m: keys[m.student_id], reverse=True)
-    all_keys = list(keys.values())
+    by_id = {m.student_id: m for m in marks if not m.is_absent}
     ranked = [
-        _row(m, 1 + sum(1 for k in all_keys if k > keys[m.student_id]))
-        for m in appeared
+        _row(by_id[sid], rank)
+        for sid, rank in rank_order([
+            (sid, students.get(sid, ("",))[0],
+             tie_break_key(m.marks_obtained, subject_marks.get(sid, {}), plan["order"]))
+            for sid, m in by_id.items()
+        ])
     ]
     absentees = sorted(
         (_row(m, None) for m in marks if m.is_absent),

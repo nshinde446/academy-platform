@@ -32,6 +32,8 @@ export interface MyLateArrivals {
 export const REASON_MIN = 3;
 export const REASON_MAX = 300;
 export const MAX_DAYS_AHEAD = 30;
+/** DOC-20261221 §2: a late arrival reason can be given up to 7 calendar days back. */
+export const LATE_BACKDATE_DAYS = 7;
 
 /** "10:40" → "10:40 AM", "13:05" → "1:05 PM". Unparseable input is returned as-is. */
 export function time12h(hhmm: string | null | undefined): string {
@@ -62,14 +64,19 @@ export function localToday(now: Date = new Date()): string {
 }
 
 /** Client-side check before submit; the server re-validates everything.
- * A reason may be given any time on the day itself (also after arriving late),
- * so a time that has already passed today is fine. */
+ * A late arrival reason may be given on the day itself (also after arriving
+ * late) or up to LATE_BACKDATE_DAYS calendar days later; an early leave only
+ * for today or later. */
 export function validateNotice(
   input: { date: string; time: string; reason: string; kind?: NoticeKind },
   today: string,
 ): string | null {
   if (!input.date) return "Pick the date.";
-  if (input.date < today) return "That day is over — a reason can be given only on the day itself.";
+  if (input.date < today) {
+    if (input.kind === "EARLY_LEAVE") return "That day is over — an early leave can be informed only on the day itself.";
+    if (input.date < addDays(today, -LATE_BACKDATE_DAYS))
+      return `A late arrival reason can be given for the last ${LATE_BACKDATE_DAYS} days only.`;
+  }
   if (input.date > addDays(today, MAX_DAYS_AHEAD)) return `You can inform at most ${MAX_DAYS_AHEAD} days ahead.`;
   if (!/^\d{2}:\d{2}$/.test(input.time))
     return input.kind === "EARLY_LEAVE" ? "Enter the time you are leaving." : "Enter your arrival time.";

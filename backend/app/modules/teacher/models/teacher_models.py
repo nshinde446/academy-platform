@@ -144,10 +144,10 @@ class LeaveTypeQuota(BaseModel):
 
 
 class TeacherWofOpening(BaseModel):
-    """A teacher's opening Weekly-Off / banked-leave balance as of a date
-    (migration 0071). The live WOF balance = this opening + the extra days worked
-    since (present − 24 per month, see teacher_portal.wof_service). Seeded from
-    the client's 'WOF Till Sept 26' list."""
+    """A staff member's Opening Balance of leave as of a date (migration 0071),
+    set by the Super Admin. It is the carry-forward into the month after
+    ``as_of_date``; from there each month adds its own leave and subtracts what
+    was taken (DOC-20261221 §1, see teacher_portal.wof_service)."""
 
     __tablename__ = "teacher_wof_openings"
     __table_args__ = (
@@ -167,6 +167,42 @@ class TeacherWofOpening(BaseModel):
     )
     opening_balance: Mapped[float] = mapped_column(Numeric(6, 1), nullable=False)
     as_of_date: Mapped[date] = mapped_column(Date, nullable=False)
+
+
+class StaffLeaveMonthBalance(BaseModel):
+    """A staff member's leave balance for one month, frozen when that payroll
+    month is CLOSED (DOC-20261221 §1, point 4). Open months are always
+    calculated live; a closed month keeps these figures even if the Opening
+    Balance is edited later. Reopening the payroll month deletes the row.
+
+    closing = carry_forward + current_month + worked_off_days − taken."""
+
+    __tablename__ = "staff_leave_month_balances"
+    __table_args__ = (
+        Index(
+            "uq_staff_leave_month_balance",
+            "staff_id", "year", "month",
+            unique=True,
+            postgresql_where=text("is_deleted = false"),
+            sqlite_where=text("is_deleted = 0"),
+        ),
+        Index("ix_staff_leave_month_balance_branch_ym", "branch_id", "year", "month"),
+    )
+
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("branch.id"), nullable=False
+    )
+    staff_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("staff.id"), nullable=False
+    )
+    year: Mapped[int] = mapped_column(Integer, nullable=False)
+    month: Mapped[int] = mapped_column(Integer, nullable=False)
+    required_days: Mapped[float] = mapped_column(Numeric(5, 1), nullable=False)
+    carry_forward: Mapped[float] = mapped_column(Numeric(6, 1), nullable=False)
+    current_month: Mapped[float] = mapped_column(Numeric(6, 1), nullable=False)
+    worked_off_days: Mapped[float] = mapped_column(Numeric(6, 1), nullable=False)
+    taken: Mapped[float] = mapped_column(Numeric(6, 1), nullable=False)
+    closing: Mapped[float] = mapped_column(Numeric(6, 1), nullable=False)
 
 
 class TeacherBatchMapping(BaseModel):

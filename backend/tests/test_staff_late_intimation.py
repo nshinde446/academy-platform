@@ -122,9 +122,9 @@ async def test_submit_notifies_admins_and_updates(db_session: AsyncSession, seed
 
     with pytest.raises(HTTPException) as e:
         await lis.submit(db_session, staff_id=s.id, user_id=ADMIN,
-                         day=_today_ist() - timedelta(days=1),
+                         day=_today_ist() - timedelta(days=8),
                          expected_arrival="10:40", reason="Vehicle breakdown")
-    assert e.value.status_code == 422  # no past dates
+    assert e.value.status_code == 422  # more than 7 days back (DOC-20261221 §2)
 
     row = await lis.submit(db_session, staff_id=s.id, user_id=ADMIN, day=day,
                            expected_arrival="10.40", reason="Vehicle breakdown on the way")
@@ -422,3 +422,54 @@ async def test_api_end_to_end(db_session: AsyncSession, seed_data, client):
     reg = next(x for x in r.json() if x["emp_code"] == "95010")
     assert reg["fine"] == 0.0 and reg["fine_original"] == 200.0
     assert reg["fine_decision"] == "WAIVE"
+
+
+# ── DOC-20261221 §2: backdated late arrival reason (7 calendar days) ─────────
+
+async def test_backdated_late_arrival_window(db_session: AsyncSession, seed_data):
+    """§2.3: today, 5 and 7 days back are accepted; 8 days back is refused.
+    Calendar days — the staff member's weekly off (Saturday here) counts too."""
+    await _ensure_admin_role(db_session)
+    s = await _staff(db_session, await _dept(db_session), "94031")
+    today = _today_ist()
+    for back in (0, 5, 7):
+        row = await lis.submit(db_session, staff_id=s.id, user_id=ADMIN,
+                               day=today - timedelta(days=back),
+                               expected_arrival="10:15", reason="Bus was late")
+        assert row["date"] == (today - timedelta(days=back)).isoformat()
+    with pytest.raises(HTTPException) as e:
+        await lis.submit(db_session, staff_id=s.id, user_id=ADMIN,
+                         day=today - timedelta(days=8),
+                         expected_arrival="10:15", reason="Bus was late")
+    assert e.value.status_code == 422 and "last 7 days" in e.value.detail
+
+    # Early leave keeps the today-or-later rule.
+    with pytest.raises(HTTPException) as e:
+        await lis.submit(db_session, staff_id=s.id, user_id=ADMIN,
+                         day=today - timedelta(days=1), kind=lis.EARLY_LEAVE,
+                         expected_arrival="16:00", reason="Doctor visit")
+    assert e.value.status_code == 422
+
+
+async def test_backdated_reason_shows_against_the_fined_day(db_session: AsyncSession, seed_data):
+    """A backdated reason is flagged as given after arrival, the admins are told
+    which day it was for, and the fine is NOT removed (point 5): HR decides."""
+    await _ensure_admin_role(db_session)
+    s = await _staff(db_session, await _dept(db_session), "94032")
+    day = _today_ist() - timedelta(days=5)
+    await _fined_day(db_session, s, day, in_hhmm=(8, 20), fine=200.0, late=20)
+
+    row = await lis.submit(db_session, staff_id=s.id, user_id=ADMIN, day=day,
+                           expected_arrival="08:20", reason="Train was cancelled")
+    assert row["informed_after_arrival"] is True
+    assert row["can_cancel"] is False  # that day is over
+    notes = await _notes_for(db_session, ADMIN)
+    assert any("gave a reason for arriving late on" in n and "(arrived 8:20 AM)" in n
+               and "Train was cancelled" in n for n in notes)
+
+    mine = await lis.my_list(db_session, staff_id=s.id)
+    assert [n["date"] for n in mine["past"]] == [day.isoformat()]
+    r = (await db_session.execute(select(StaffDailyAttendance).where(
+        StaffDailyAttendance.staff_id == s.id, StaffDailyAttendance.attendance_date == day,
+    ))).scalar_one()
+    assert float(r.fine_amount) == 200.0 and r.fine_decision is None  # still HR's call

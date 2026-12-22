@@ -219,12 +219,13 @@ td.c { text-align:center; }
 
 
 def _tie_note(ranklist: dict) -> str:
-    """"Equal totals: ranked by Maths, then Physics, then Chemistry (PCM)"."""
+    """"Equal totals share the same rank; listed by Maths, then Physics, then
+    Chemistry (PCM)." (DOC-20261221 §3)."""
     plan = ranklist.get("tie_break") or {}
     order = plan.get("order") or []
     if not order:
-        return ""
-    return (f"Equal totals: ranked by {', then '.join(order)} "
+        return "Equal totals share the same rank."
+    return (f"Equal totals share the same rank; listed by {', then '.join(order)} "
             f"({plan.get('stream', '')}).")
 
 

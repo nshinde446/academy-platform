@@ -131,7 +131,7 @@ export interface RankList {
   batches?: RankBatch[];
   /** One test for several batches → show each student's batch (§7.2). */
   multi_batch?: boolean;
-  /** Equal totals are ranked by these subjects in order (§7.1). */
+  /** Equal totals share a rank; these subjects only decide who is listed first (DOC-20261221 §3). */
   tie_break?: { stream: string; order: string[] } | null;
 }
 

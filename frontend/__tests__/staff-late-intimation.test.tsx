@@ -50,7 +50,11 @@ describe("late-arrival helpers", () => {
     const ok = { date: today, time: "10:40", reason: "Vehicle breakdown" };
     expect(validateNotice(ok, today)).toBeNull();
     expect(validateNotice({ ...ok, reason: "  " }, today)).toMatch(/reason/i);
-    expect(validateNotice({ ...ok, date: "2026-12-08" }, today)).toMatch(/day is over/);
+    // DOC-20261221 §2: late arrival up to 7 calendar days back; early leave not.
+    expect(validateNotice({ ...ok, date: "2026-12-08" }, today)).toBeNull();
+    expect(validateNotice({ ...ok, date: "2026-12-02" }, today)).toBeNull();
+    expect(validateNotice({ ...ok, date: "2026-12-01" }, today)).toMatch(/last 7 days/);
+    expect(validateNotice({ ...ok, date: "2026-12-08", kind: "EARLY_LEAVE" }, today)).toMatch(/day is over/);
     expect(validateNotice({ ...ok, time: "" }, today)).toMatch(/arrival time/);
     expect(validateNotice({ ...ok, time: "", kind: "EARLY_LEAVE" }, today)).toMatch(/leaving/);
     expect(validateNotice({ ...ok, date: addDays(today, 31) }, today)).toMatch(/30 days/);
